@@ -1034,7 +1034,17 @@ class Installation:
         wait = ["wait", "--for=delete", f"{api_kind(record)}/{record['name']}", "--timeout=180s"]
         if record.get("namespace"):
             wait += ["-n", record["namespace"]]
-        self.runner.kubectl(*wait)
+        try:
+            self.runner.kubectl(*wait)
+        except StackError as exc:
+            scope = (
+                f"namespace {record['namespace']}" if record.get("namespace") else "cluster-scoped"
+            )
+            raise StackError(
+                f"Deletion did not complete for {record['kind']}/{record['name']} "
+                f"({scope}, context {self.config.profile.context}). "
+                f"Inspect the resource's deletion timestamp and finalizers before retrying.\n{exc}"
+            ) from exc
         record["status"] = "deleted"
         self.save()
 
@@ -1107,37 +1117,39 @@ class Installation:
                     )
         # Reverse dependency phases, keeping controllers alive until their
         # resources and webhooks have been removed.
-        for phase in (phase for name in selected for phase in reversed(REGISTRY[name].phases)):
+        for name in selected:
+            for phase in reversed(REGISTRY[name].phases):
+                for record in reversed(records):
+                    if record["phase"] != phase or record.get("release") or record["kind"] in KEEP:
+                        continue
+                    self.delete(record)
+                for release in reversed(releases_to_remove):
+                    if release.get("phase") != phase:
+                        continue
+                    releases = json.loads(
+                        self.runner.helm(
+                            "list", "--namespace", release["namespace"], "--all", "--output", "json"
+                        )
+                    )
+                    if any(r["name"] == release["name"] for r in releases):
+                        self.runner.helm(
+                            "uninstall",
+                            release["name"],
+                            "-n",
+                            release["namespace"],
+                            "--wait",
+                            "--timeout=10m",
+                        )
+                    release["status"] = "deleted"
+                    self.save()
             for record in reversed(records):
                 if (
                     record["phase"] == "generated"
                     and record["kind"] not in KEEP
-                    and record["component"] == self.deployment.phase_components[phase]
+                    and not record.get("release")
+                    and record["component"] == name
                 ):
                     self.delete(record)
-            for record in reversed(records):
-                if record["phase"] != phase or record.get("release") or record["kind"] in KEEP:
-                    continue
-                self.delete(record)
-            for release in reversed(releases_to_remove):
-                if release.get("phase") != phase:
-                    continue
-                releases = json.loads(
-                    self.runner.helm(
-                        "list", "--namespace", release["namespace"], "--all", "--output", "json"
-                    )
-                )
-                if any(r["name"] == release["name"] for r in releases):
-                    self.runner.helm(
-                        "uninstall",
-                        release["name"],
-                        "-n",
-                        release["namespace"],
-                        "--wait",
-                        "--timeout=10m",
-                    )
-                release["status"] = "deleted"
-                self.save()
         if purge:
             for record in reversed(records):
                 if (
@@ -1248,7 +1260,11 @@ class Installation:
                     )
 
             for record in reversed(records):
-                if record.get("release") or record["kind"] in KEEP:
+                if (
+                    record.get("release")
+                    or record["kind"] in KEEP
+                    or record["phase"] == "generated"
+                ):
                     continue
                 self.delete(record)
 
@@ -1269,6 +1285,14 @@ class Installation:
                     )
                 release["status"] = "deleted"
                 self.save()
+
+            for record in reversed(records):
+                if (
+                    record["phase"] == "generated"
+                    and not record.get("release")
+                    and record["kind"] not in KEEP
+                ):
+                    self.delete(record)
 
             if purge:
                 for record in reversed(records):

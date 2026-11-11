@@ -581,6 +581,21 @@ or leave a retained PV according to the storage reclaim policy. No namespaces
 are blanket-deleted, no external resources are adopted, and no finalizers are
 force-removed. Local `secrets.yaml` and recovery inventory remain available.
 
+If deletion times out, the error identifies the resource and namespace. Inspect
+its deletion timestamp, finalizers and owner references without printing resource
+data, for example:
+
+```bash
+kubectl --context CONTEXT get KIND NAME -n NAMESPACE \
+  -o 'jsonpath={.metadata.deletionTimestamp}{"\n"}{.metadata.finalizers}{"\n"}{.metadata.ownerReferences}{"\n"}'
+```
+
+Omit `-n NAMESPACE` for a cluster-scoped resource. Investigate the responsible
+controller or any workloads still using the resource; do not force-remove
+finalizers without understanding the consequences. Once the blocker is resolved,
+retry the same uninstall command with the retained inventory. A failed uninstall
+may already have deleted other resources.
+
 ## Development and future distribution
 
 ```bash

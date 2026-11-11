@@ -756,6 +756,85 @@ def test_purge_after_uninstall_removes_retained_data(installation):
     assert installation.runner.get("persistentvolumeclaim", "data", "dex") is None
 
 
+@pytest.mark.parametrize("addon", [False, True])
+def test_uninstall_removes_generated_children_after_reconcilers(installation, monkeypatch, addon):
+    installation.bind(write=True)
+    owner = "addon:activepieces" if addon else "warpgate"
+    installation.component = owner
+    phase = "addon" if addon else "warpgate-instance"
+    installation.apply(resource("ConfigMap", "parent", "warpgate"), phase)
+    installation.apply(resource("ConfigMap", "child", "warpgate"), "generated")
+    if addon:
+        installation.state["addons"]["activepieces"] = {"status": "installed"}
+    else:
+        installation.state["components"]["warpgate"] = {"status": "installed"}
+    installation.state["releases"].append(
+        {"component": owner, "phase": phase, "name": "controller", "namespace": "warpgate"}
+    )
+    installation.save()
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    original_delete = installation.delete
+    events = []
+
+    def delete(record):
+        events.append(record["name"])
+        if record["name"] == "child" and (
+            installation.runner.get("configmap", "parent", "warpgate") or "release" not in events
+        ):
+            raise StackError("Child is still being reconciled")
+        original_delete(record)
+
+    def helm(*args, **kwargs):
+        if args[0] == "list":
+            return json.dumps([{"name": "controller"}])
+        if args[0] == "uninstall":
+            events.append("release")
+        return ""
+
+    monkeypatch.setattr(installation, "delete", delete)
+    monkeypatch.setattr(installation.runner, "helm", helm)
+    if addon:
+        installation.uninstall_addon("activepieces")
+    else:
+        installation.uninstall(False, ["warpgate"])
+
+    assert events == ["parent", "release", "child"]
+    assert installation.runner.get("configmap", "child", "warpgate") is None
+
+
+@pytest.mark.parametrize(
+    ("namespace", "scope"),
+    [("dex", "namespace dex"), ("", "cluster-scoped")],
+)
+def test_delete_wait_failure_identifies_resource_and_preserves_inventory(
+    installation, monkeypatch, namespace, scope
+):
+    installation.bind(write=True)
+    installation.apply(resource("ConfigMap", "config", namespace), "auth")
+    record = next(r for r in installation.state["resources"] if r["name"] == "config")
+    kubectl = installation.runner.kubectl
+
+    def fail_wait(*args, **kwargs):
+        if args[0] == "wait":
+            raise StackError("kubectl wait failed (exit 1).\nstderr:\nerror: timed out")
+        return kubectl(*args, **kwargs)
+
+    monkeypatch.setattr(installation.runner, "kubectl", fail_wait)
+
+    with pytest.raises(StackError) as error:
+        installation.delete(record)
+
+    assert "ConfigMap/config" in str(error.value)
+    assert scope in str(error.value)
+    assert "error: timed out" in str(error.value)
+    assert record["status"] != "deleted"
+    saved = yaml.safe_load(installation.path.read_text())
+    assert next(r for r in saved["resources"] if r["name"] == "config")["status"] != "deleted"
+
+    installation.delete(record)
+    assert record["status"] == "deleted"
+
+
 def test_cluster_mismatch_blocks_deletion(installation):
     installation.state["cluster_uid"] = "wrong"
     installation.save()
