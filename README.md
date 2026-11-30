@@ -20,7 +20,7 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 
 - **AI Gateway** — Envoy AI Gateway (Agent Router) with rate limiting, session grouping, and OpenTelemetry GenAI tracing for full prompt/response observability
 - **Model Serving** — KServe LLMInferenceService with vLLM runtime, HuggingFace pull-through, and direct OCI/Zot artifact storage
-- **Model Registry & Catalog** — Standalone Kubeflow Hub with MySQL-backed Model Registry, PostgreSQL Model Catalog, and authenticated Zot OCI registry
+- **Model Registry** — Authenticated Zot OCI registry for model artifacts
 - **Authentication & Identity** — Dex OIDC issuer with group-based access control, per-app OIDC overrides, and HTTPS-only ingress
 - **Observability** — Prometheus, Grafana, Tempo (OTLP tracing), DCGM exporter, and dedicated GenAI conversation dashboards
 - **GPU Management** — NVIDIA GPU Operator managing toolkit, device plugin, and DCGM exporter on DGX OS
@@ -38,7 +38,7 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 - Core Dex identity foundation in [k8s/dex](k8s/dex), with native app OIDC overrides: [authentication setup](docs/authentication.md). Model machine-to-machine authentication uses [Gateway API keys](docs/authentication.md#machine-access-gateway-api-keys); Dex model-token compatibility remains a separate gate.
 - Gateway HTTPS is the only supported ingress path. Configure a TLS Secret for the shared Gateway; for public `your.domain` hosts, use [Cloudflare/Azure DNS-01 certificates](k8s/certificates/README.md).
 - Addons enabled by default: Envoy AI Gateway routing
-- Core standalone Kubeflow Hub with Model Registry, MySQL, Hugging Face Model Catalog with PostgreSQL, authenticated Zot OCI storage, and KServe integration: [Hub setup](docs/kubeflow-hub.md).
+- Authenticated Zot OCI storage and KServe integration: [Zot setup](k8s/zot/README.md).
 - AKS stack profile: `k8s/overlays/aks`
 
 Cluster provisioning and Cloudflared are separate from the stack.
@@ -157,7 +157,7 @@ Dex is a dependency installed after Envoy Gateway and before monitoring.
 Its component provisions configuration and Secrets, so do not apply
 [k8s/dex](k8s/dex) alone. LibreChat remains a separate optional addon, managed
 with `enkictl addon install librechat`. It uses Dex-only SSO with
-`auth.chat_group` (defaulting to `auth.hub_group`). Reconcile the `auth` component
+`auth.chat_group` (defaulting to `auth.access_group`). Reconcile the `auth` component
 before upgrading older CLI installations to register the LibreChat client.
 
 The component installs prometheus-operator CRDs before monitoring content.

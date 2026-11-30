@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 
 def compose(d: Deployment) -> None:
-    pass
+    d.resources["kserve"] += d.load("k8s/kserve/kitops-storage-container.yaml")
 
 
 COMPONENT = Component(
@@ -18,5 +18,5 @@ COMPONENT = Component(
     ("kserve",),
     ("kserve",),
     compose,
-    ("helm/kserve",),
+    ("helm/kserve", "k8s/kserve"),
 )

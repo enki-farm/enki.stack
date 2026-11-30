@@ -34,8 +34,8 @@ DNS-01, Cloudflare DNS-01 and self-signed; cloud DNS zones/IAM are external.
 The CLI always uses the explicit context in the profile.
 
 The full core includes certificates, Envoy/AI Gateway, Dex, monitoring, KServe,
-and [standalone Hub](kubeflow-hub.md), not GPU Operator, models or optional apps.
-MySQL, PostgreSQL and Zot use `managed-csi` PVCs and are single-instance, not HA.
+and [Zot](../k8s/zot/README.md), not GPU Operator, models or optional apps.
+Zot uses a `managed-csi` PVC and is single-instance, not HA.
 Verify NetworkPolicy enforcement with the target AKS CNI.
 
 ## Component operations
@@ -43,9 +43,9 @@ Verify NetworkPolicy enforcement with the target AKS CNI.
 ```bash
 enkictl component install auth kserve -p profiles/aks/profile.yaml --dry-run
 enkictl component install auth kserve -p profiles/aks/profile.yaml
-enkictl component install monitoring kubeflow-hub -p profiles/aks/profile.yaml
+enkictl component install monitoring zot -p profiles/aks/profile.yaml
 enkictl component list -p profiles/aks/profile.yaml
-enkictl component uninstall kubeflow-hub -p profiles/aks/profile.yaml --dry-run
+enkictl component uninstall zot -p profiles/aks/profile.yaml --dry-run
 ```
 
 Dependencies are included automatically. GPU Operator is deliberately unsupported
@@ -66,7 +66,7 @@ old CLI inventory are not adopted.
 kubectl --context YOUR_AKS_CONTEXT -n cert-manager get pods
 kubectl --context YOUR_AKS_CONTEXT -n kserve get pods
 kubectl --context YOUR_AKS_CONTEXT -n observability get pods
-kubectl --context YOUR_AKS_CONTEXT -n kubeflow get pods
+kubectl --context YOUR_AKS_CONTEXT -n zot get pods
 ```
 
 Verify certificate issuance, browser login/group denial, storage, network policy

@@ -1,8 +1,7 @@
-# WAIT WITH DEPLOYMENT (at least on consumer gpus and GB10): https://github.com/vllm-project/vllm/issues/60847?
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:
-  name: embedding
+  name: siglip2
   namespace: inference
 spec:
   predictor:
@@ -16,7 +15,7 @@ spec:
           - serve
           - google/siglip2-base-patch16-224
           - --served-model-name
-          - embedding
+          - siglip2
           - --host
           - 0.0.0.0
           - --port
@@ -69,3 +68,15 @@ spec:
         emptyDir:
           medium: Memory
           sizeLimit: 512Mi
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: siglip2-predictor
+  namespace: inference
+spec:
+  type: Endpoints
+  endpoints:
+    - fqdn:
+        hostname: siglip2-predictor.inference.svc.cluster.local
+        port: 80

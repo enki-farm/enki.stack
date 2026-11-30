@@ -51,12 +51,46 @@ def test_librechat_composition_uses_profile_domain(profile_path, monkeypatch):
     assert values["librechat"]["configEnv"]["DOMAIN_CLIENT"] == "https://chat.platform.internal"
     assert values["librechat"]["configEnv"]["DOMAIN_SERVER"] == "https://chat.platform.internal"
     assert values["librechat"]["configEnv"]["RAG_API_URL"] == "http://librechat-rag-api:8000"
+    assert values["librechat"]["configEnv"]["USE_REDIS_STREAMS"] == "true"
+    assert values["librechat"]["configEnv"]["REDIS_URI"] == (
+        "redis://librechat-redis-streams.librechat.svc.cluster.local:6379"
+    )
+    assert values["librechat"]["configEnv"]["USE_REDIS"] == "true"
     assert values["librechat"]["configEnv"]["LIBRECHAT_CODE_BASEURL"] == (
         "http://codeapi-api.librechat.svc.cluster.local:3112"
     )
     assert values["librechat"]["configEnv"]["CODEAPI_AUTH_PROVIDER"] == "librechat-jwt"
     config = yaml.safe_load(values["librechat"]["configYamlContent"])
     assert config["interface"]["runCode"] is True
+    assert config["interface"]["schedules"] == {
+        "use": True,
+        "create": True,
+        "maxPerUser": 10,
+        "minIntervalMinutes": 60,
+        "autoDisableAfterFailures": 5,
+        "fireConcurrency": 5,
+    }
+    redis = next(
+        doc
+        for doc in addon.deployment.resources["content"]
+        if doc["kind"] == "StatefulSet"
+        and doc["metadata"]["name"] == "librechat-redis-streams"
+    )
+    assert redis["spec"]["replicas"] == 1
+    assert redis["spec"]["volumeClaimTemplates"][0]["spec"]["storageClassName"] == (
+        addon.config.profile.storage_class
+    )
+    redis_container = redis["spec"]["template"]["spec"]["containers"][0]
+    assert redis_container["args"][-2:] == ["--requirepass", "$(REDIS_PASSWORD)"]
+    assert {env["name"] for env in redis_container["env"]} == {
+        "REDIS_PASSWORD",
+        "REDISCLI_AUTH",
+    }
+    assert all(
+        env["valueFrom"]["secretKeyRef"]
+        == {"name": CHAT_SECRET, "key": "REDIS_PASSWORD"}
+        for env in redis_container["env"]
+    )
     assert [release.name for release in addon.deployment.releases] == [CODEAPI_RELEASE, "librechat"]
     codeapi_values = addon.deployment.overrides[CODEAPI_RELEASE]
     image_values = [
@@ -140,8 +174,14 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
             "CRAWL4AI_API_TOKEN": b64encode(b"crawl-token").decode(),
         }
     }
+    chat_secret = None
+    codeapi_secret = None
 
     def get(_runner, kind, name, namespace=""):
+        if kind == "secret" and namespace == "librechat" and name == CHAT_SECRET:
+            return chat_secret
+        if kind == "secret" and namespace == "librechat" and name == CODEAPI_SECRET:
+            return codeapi_secret
         if kind == "secret" and namespace == "crawl4ai" and name == "crawl4ai-credentials":
             return crawl_secret
         if kind == "secret" and namespace == "dex" and name == "dex-secrets":
@@ -162,6 +202,7 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
     assert len(values["CREDS_IV"]) == 32
     assert len(values["CREDS_KEY"]) == 64
     assert len(database_password) == 64
+    assert len(values["REDIS_PASSWORD"]) == 64
     assert values["OPENID_CLIENT_SECRET"] == "oidc-client"
     assert len(values["OPENID_SESSION_SECRET"]) == 64
     codeapi_key = load_pem_private_key(values["CODEAPI_JWT_PRIVATE_KEY"].encode(), password=None)
@@ -207,6 +248,21 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
     monkeypatch.setattr("enkictl.addons.librechat.Runner.get", get_with_chat_key)
     reused_values, _ = addon._credentials()
     assert reused_values["CODEAPI_JWT_PRIVATE_KEY"] == values["CODEAPI_JWT_PRIVATE_KEY"]
+
+    chat_secret = {
+        "data": {
+            "REDIS_PASSWORD": b64encode(values["REDIS_PASSWORD"].encode()).decode(),
+            "CODEAPI_JWT_PRIVATE_KEY": b64encode(persisted_key.encode()).decode(),
+        }
+    }
+    codeapi_secret = {
+        "data": {
+            key: b64encode(values[key].encode()).decode() for key in CODEAPI_SECRET_KEYS
+        }
+    }
+    monkeypatch.setattr("enkictl.addons.librechat.Runner.get", get)
+    reused_values, _ = addon._credentials()
+    assert reused_values["REDIS_PASSWORD"] == values["REDIS_PASSWORD"]
     for key in CODEAPI_SECRET_KEYS:
         assert reused_values[key] == values[key]
     assert addon.config.secrets.addons[NAME] == {}
@@ -304,7 +360,10 @@ def test_install_command_tracks_resources_and_persists_credentials(
     addon.installation.save()
     before = addon.installation.path.read_text()
     addon.deployment.templates["librechat"] = []
-    values = {"ENKI_GATEWAY_API_KEY": "test-key"}
+    values = {
+        "ENKI_GATEWAY_API_KEY": "test-key",
+        "REDIS_PASSWORD": "test-redis-password",
+    }
     monkeypatch.setitem(main.ADDONS, NAME, lambda **_: addon)
     monkeypatch.setattr(addon, "check", lambda **_: (values, "test-db-password", []))
     calls = []
@@ -315,7 +374,11 @@ def test_install_command_tracks_resources_and_persists_credentials(
         lambda doc, _phase: calls.append(f"apply:{doc['kind']}:{doc['metadata']['name']}"),
     )
     monkeypatch.setattr(
-        addon.installation, "wait_resources", lambda docs: calls.append(f"wait:{len(docs)}")
+        addon.installation,
+        "wait_resources",
+        lambda docs: calls.append(
+            "wait:" + ",".join(doc["metadata"]["name"] for doc in docs)
+        ),
     )
     monkeypatch.setattr(addon.installation, "helm_install", lambda _release: calls.append("helm"))
     monkeypatch.setattr(addon.installation, "capture_generated", lambda: None)
@@ -360,11 +423,17 @@ def test_install_command_tracks_resources_and_persists_credentials(
         < calls.index("helm")
     )
     assert calls.index("apply:Deployment:librechat-bundler") < calls.index("helm")
+    redis_wait = next(
+        call for call in calls if call.startswith("wait:") and "librechat-redis-streams" in call
+    )
+    assert calls.index("apply:StatefulSet:librechat-redis-streams") < calls.index(redis_wait)
+    assert calls.index(redis_wait) < calls.index("helm")
     assert calls.index("helm") < calls.index("apply:HTTPRoute:librechat")
     assert addon.installation.state["addons"][NAME]["status"] == "installed"
     assert saved["addons"][NAME]["status"] == "installed"
     assert f"  {NAME}: installed\n" in listed.output
     assert "test-db-password" in (profile_path.parent / "secrets.yaml").read_text()
+    assert "test-redis-password" in (profile_path.parent / "secrets.yaml").read_text()
 
 
 def test_upload_archive_rejects_traversal_and_links(tmp_path):

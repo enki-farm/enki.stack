@@ -4,12 +4,14 @@ The `enkictl addon` commands manage the LibreChat Helm release plus a standalone
 RAG API Deployment, PostgreSQL/pgvector StatefulSet, artifact bundler Deployment
 and internal Services in
 the LibreChat namespace. The upstream RAG subchart stays disabled. Chat
-generation still uses Enki Gateway; embeddings run locally on CPU.
+generation still uses Enki Gateway; embeddings run locally on CPU. A dedicated
+authenticated Redis Streams StatefulSet supports resumable and approval-paused
+agent runs; it is separate from the optional CodeAPI Redis.
 
 ## Prerequisites
 
 - `ai-gateway`, `kserve` and `auth` installed by `enkictl` using the same profile.
-- `auth.chat_group` or `auth.hub_group` for the required Dex group.
+- `auth.chat_group` or `auth.access_group` for the required Dex group.
 - SearXNG and Crawl4AI are installed automatically as CLI addon dependencies.
 - Independently installed [BGE model](../../../models/bge-embeddings/README.md).
 - Default storage class; this first version targets ARM64 DGX Spark.
@@ -37,7 +39,7 @@ The addon uses `chat.<domain>` and the AI Gateway URL derived from the selected
 profile. Existing resources or Helm releases not owned by that profile's CLI
 inventory are not adopted. The CLI configures Dex-only login, disabling local
 login/registration and public shared links. Access requires `auth.chat_group`,
-falling back to `auth.hub_group`. For older CLI deployments, reconcile
+falling back to `auth.access_group`. For older CLI deployments, reconcile
 `enkictl component install auth` with the same profile before reinstalling
 LibreChat to register its Dex client and callback.
 `--namespace` applies to LibreChat resources; SearXNG and Crawl4AI retain their
@@ -49,11 +51,26 @@ secrets. If addon dependencies are not installed yet, dry-run renders them and
 defers LibreChat's live preflight, explicitly reporting that readiness is unverified.
 
 The addon command checks model readiness, preserves/generates credentials, applies
-RAG resources, waits for PostgreSQL, verifies database authentication, waits
-for the API, and tests a real embedding from the API pod before upgrading
-LibreChat. A failed check prevents the Helm upgrade, but already applied RAG
-resources are retained for diagnosis. Reinstalls restart the API to pick up
-ConfigMap or secret changes.
+RAG and Redis resources, waits for PostgreSQL and Redis, verifies database
+authentication, waits for the API, and tests a real embedding from the API pod
+before upgrading LibreChat. A failed check prevents the Helm upgrade, but
+already applied resources are retained for diagnosis. Reinstalls restart the
+API to pick up ConfigMap or secret changes.
+
+## Scheduled Chats
+
+Scheduled Chats are experimental and enabled for users who can access LibreChat
+through the configured Dex group. Defaults allow 10 schedules per user, require
+at least 60 minutes between runs, disable schedules after 5 consecutive
+failures, and admit up to 5 runs concurrently. MongoDB remains the durable
+default agent checkpointer; Redis Streams is configured separately with
+`USE_REDIS_STREAMS=true`. LibreChat v0.8.8 also requires `USE_REDIS=true` to
+initialize the shared Redis client, which enables Redis-backed caching and
+session storage. The Redis instance is authenticated, reachable only from
+LibreChat pods through NetworkPolicy, and persisted on one profile-storage PVC using AOF.
+This is restart persistence, not high availability or backup, and the policy
+requires a CNI that enforces NetworkPolicy. MCP consent remains disabled, so
+scheduled runs cannot use MCP tools that require interactive authorization.
 
 Credential inputs live under `addons.librechat` in the profile-relative
 `secrets.yaml`. The CLI preserves existing Kubernetes Secrets on rerun and
@@ -91,7 +108,7 @@ fonts and Tailwind may still need public CDNs.
 
 Both routes share an Envoy OIDC/JWT policy using a separate Dex client `bundler`,
 callback `https://bundler.<domain>/oauth2/callback`, and the same required group as
-LibreChat (`auth.chat_group`, falling back to `auth.hub_group`). Access defaults
+LibreChat (`auth.chat_group`, falling back to `auth.access_group`). Access defaults
 to deny; the JWT audience and group must match. Tokens are stripped before
 forwarding to Nginx. Login cookies are scoped to `bundler.<domain>` and its
 preview subdomains, **not** to the base domain or LibreChat. Responses disable

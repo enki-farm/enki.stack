@@ -29,12 +29,15 @@ def compose(d: Deployment) -> None:
         }
         for service, host, callback in (
             ("grafana", "grafana", "/login/generic_oauth"),
-            ("hub", "hub", "/oauth2/callback"),
             ("librechat", "chat", "/oauth/openid/callback"),
             ("bundler", "bundler", "/oauth2/callback"),
             ("activepieces", "ap", "/oauth2/callback"),
+            ("zot", "zot-ui", "/zot/auth/callback/oidc"),
         )
     ]
+    next(client for client in dex["staticClients"] if client["id"] == "zot")["redirectURIs"].append(
+        p.origin("zot-ui") + "/oauth2/callback"
+    )
     connector = copy.deepcopy(d.config.connector)
     dex.update(d.documents(dump(connector).replace("@DEX_ISSUER@", p.origin("auth")))[0])
     d.resources["auth"].insert(
@@ -56,10 +59,10 @@ def credentials(d: Deployment) -> list[Secret]:
             {
                 **d.config.secrets.connector,
                 "GRAFANA_CLIENT_SECRET": generated["grafana"],
-                "HUB_CLIENT_SECRET": generated["hub"],
                 "LIBRECHAT_CLIENT_SECRET": generated["librechat"],
                 "BUNDLER_CLIENT_SECRET": generated["bundler"],
                 "ACTIVEPIECES_CLIENT_SECRET": generated["activepieces"],
+                "ZOT_CLIENT_SECRET": generated["zot"],
             },
         )
     ]
@@ -73,8 +76,8 @@ COMPONENT = Component(
     compose,
     ("k8s/dex",),
     storage=True,
-    generated_credentials=("grafana", "hub", "librechat", "activepieces", "bundler"),
-    required_credentials=("grafana", "hub", "librechat", "activepieces", "bundler"),
+    generated_credentials=("grafana", "librechat", "activepieces", "bundler", "zot"),
+    required_credentials=("grafana", "librechat", "activepieces", "bundler", "zot"),
     secret_names=(("dex", "dex-secrets"),),
     credentials=credentials,
 )

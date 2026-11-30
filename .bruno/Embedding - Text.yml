@@ -7,28 +7,20 @@ http:
   method: POST
   url: "{{AI_URL}}/v2/embed"
   headers:
-    - name: x-client-id
-      value: demo-client-b
-      disabled: true
+    - name: x-embedding-model
+      value: bge-small-en-v1-5
   body:
     type: json
     data: |-
       {
-        "inputs": [
-          {
-            "content": [
-              {
-                "type": "text",
-                "text": "hello again"
-              },
-              {
-                "type": "text",
-                "text": "goodbye"
-              }
-            ]
-          }
+        "model": "bge-small-en-v1.5",
+        "texts": [
+          "Hello world",
+          "How are you?"
         ],
-        "model": "embedding"
+        "embedding_types": [
+          "float"
+        ]
       }
   auth:
     type: bearer

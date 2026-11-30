@@ -1,0 +1,33 @@
+apiVersion: serving.kserve.io/v1alpha1
+kind: ClusterStorageContainer
+metadata:
+  name: kitops
+spec:
+  container:
+    name: storage-initializer
+    image: ghcr.io/kitops-ml/kitops-kserve@sha256:85728f9cf798337cfaa299f27c708c85443970c203b98c90e839d1f2f311a92b
+    imagePullPolicy: IfNotPresent
+    env:
+      - name: KIT_UNPACK_FLAGS
+        value: ""
+      - name: KIT_USER
+        valueFrom:
+          secretKeyRef:
+            name: kit-secret
+            key: KIT_USER
+            optional: true
+      - name: KIT_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: kit-secret
+            key: KIT_PASSWORD
+            optional: true
+    resources:
+      requests:
+        memory: 100Mi
+        cpu: 100m
+      limits:
+        memory: 1Gi
+        cpu: "1"
+  supportedUriFormats:
+    - prefix: kit://

@@ -14,6 +14,22 @@ def test_valid_configuration(config):
     assert config.references == {"CLIENT_ID", "CLIENT_SECRET"}
 
 
+def test_legacy_access_group_is_preserved(profile_path):
+    profile = read_yaml(profile_path)
+    profile["auth"]["hub_group"] = profile["auth"].pop("access_group")
+    private_write(profile_path, dump(profile))
+    config = Configuration(profile_path, targets=["auth"])
+    assert config.profile.auth.access_group == "test:core"
+
+
+def test_zot_requires_an_access_group(profile_path):
+    profile = read_yaml(profile_path)
+    profile["auth"]["access_group"] = ""
+    private_write(profile_path, dump(profile))
+    with pytest.raises(StackError, match="zot requires auth.zot_group or auth.access_group"):
+        Configuration(profile_path, targets=["zot"]).validate()
+
+
 @pytest.mark.parametrize(
     "domain",
     [
@@ -155,7 +171,7 @@ def test_init_review_can_switch_solver(profile_path):
                 str(profile_path.parent / "connector.yaml"),
                 "",
                 "",
-                "test:core",
+                "",
                 "test:users",
                 "",
                 "tls",
@@ -197,6 +213,7 @@ def test_init_defaults_to_all_supported_components(tmp_path, monkeypatch):
     from enkictl import main
 
     monkeypatch.setattr(main, "REGISTRY", {"gpu-operator": object()})
+    monkeypatch.setattr(main, "defaults", lambda _: ["gpu-operator"])
     result = CliRunner().invoke(
         app,
         ["init", "-p", str(tmp_path / "profile.yaml")],

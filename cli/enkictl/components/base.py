@@ -23,6 +23,7 @@ class Component:
     secret_names: tuple[tuple[str, str], ...] = ()
     credentials: Callable[[Deployment], list[Secret]] | None = None
     ready: Callable[[Installation, str], None] | None = None
+    preflight: Callable[[Installation], None] | None = None
 
 
 @dataclass(frozen=True)

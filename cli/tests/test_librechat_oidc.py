@@ -43,7 +43,7 @@ def test_dex_only_login_and_group_restriction(addon):
     assert documents(content)[0]["registration"]["socialLogins"] == ["openid"]
 
 
-def test_explicit_chat_group_overrides_hub_group(addon, profile_path):
+def test_explicit_chat_group_overrides_access_group(addon, profile_path):
     profile = read_yaml(profile_path)
     profile["auth"]["chat_group"] = "chat:members"
     private_write(profile_path, dump(profile))
@@ -54,7 +54,7 @@ def test_explicit_chat_group_overrides_hub_group(addon, profile_path):
 
 def test_missing_access_group_fails_closed(addon, profile_path):
     profile = read_yaml(profile_path)
-    profile["auth"]["hub_group"] = ""
+    profile["auth"]["access_group"] = ""
     private_write(profile_path, dump(profile))
     with pytest.raises(StackError, match="requires auth.chat_group"):
         LibreChatAddon(profile_path, ROOT)
@@ -104,7 +104,7 @@ def test_missing_dex_client_fails_before_render_or_upgrade(addon, monkeypatch):
 @pytest.fixture
 def existing_auth(config, tmp_path):
     config.secrets.generated.update(
-        grafana="grafana-key", hub="hub-key", activepieces="activepieces-key"
+        grafana="grafana-key", activepieces="activepieces-key"
     )
     deployment = Deployment(config, ROOT, Cluster(), ["auth"])
     deployment.root = tmp_path
@@ -114,7 +114,6 @@ def existing_auth(config, tmp_path):
     installation.state["components"]["auth"] = {"status": "installed"}
     installation.state["credentials"] = {
         "grafana": {"component": "auth"},
-        "hub": {"component": "auth"},
     }
     installation.apply(
         resource(
@@ -123,7 +122,6 @@ def existing_auth(config, tmp_path):
             "dex",
             data={
                 "GRAFANA_CLIENT_SECRET": b64encode(b"grafana-key").decode(),
-                "HUB_CLIENT_SECRET": b64encode(b"hub-key").decode(),
                 "ACTIVEPIECES_CLIENT_SECRET": b64encode(b"activepieces-key").decode(),
             },
         ),
@@ -136,7 +134,6 @@ def test_existing_auth_can_add_librechat_client_without_rotating_other_keys(exis
     existing_auth.credentials("auth")
     generated = existing_auth.config.secrets.generated
     assert generated["grafana"] == "grafana-key"
-    assert generated["hub"] == "hub-key"
     assert generated["activepieces"] == "activepieces-key"
     assert len(generated["librechat"]) == 64
     first = generated["librechat"]

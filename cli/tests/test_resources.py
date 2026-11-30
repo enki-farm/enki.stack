@@ -68,14 +68,6 @@ def test_authored_workload_resources():
                     assert_resources(model.get("resources", {}), path)
 
 
-@pytest.mark.parametrize("platform", ["dgx-spark", "aks"])
-def test_rendered_hub_resources(platform):
-    docs = documents(Runner("never-contact").render(ROOT / f"k8s/kubeflow-hub/overlays/{platform}"))
-    assert_container_resources(docs, platform)
-    initializer = next(doc for doc in docs if doc["kind"] == "ClusterStorageContainer")
-    assert_resources(initializer["spec"]["container"]["resources"], platform)
-
-
 def test_generated_sidecar_resource_configuration(config):
     from enkictl.render import Deployment
 

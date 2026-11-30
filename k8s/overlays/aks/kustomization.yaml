@@ -18,7 +18,6 @@ resources:
   - ../../monitoring
   # Uncomment once the cluster has a GPU node pool (enki.infra/aks/create-aks.sh --enable-gpu-pool):
   # - ../../aks
-  # Core Hub is managed separately by the CLI kubeflow-hub component.
   # Its Secret lifecycle and upstream patches must not be bypassed by a raw apply.
 
 labels:

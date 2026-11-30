@@ -5,7 +5,8 @@ domain: example.com
 gpu: operator
 auth:
   connector: connector.yaml
-  hub_group: your-org:core
+  access_group: your-org:core
+  zot_group: your-org:core
   chat_group: your-org:core
   grafana_viewer_group: your-org:ai-users
   grafana_admin_group: your-org:observability-admins

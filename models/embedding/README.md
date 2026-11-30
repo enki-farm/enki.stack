@@ -1,24 +1,7 @@
 # Embeddings
 
+## Model routing
 
-## Image embedding (cohere style)
+The HTTPRoute preserves vLLM's Cohere Embed API at `/v2/embed`. Omit `x-embedding-model` to use `bge-small-en-v1.5` (the default), or set it to `qwen3-embedding-0.6b` or `bge-m3` to select those models.
 
-Models like siglip need cohere style requests for image embeddings. So make sure that cohere compatible route is deployed. This bypasses gateway. Check if really best.
-
-```json
-{
-  "inputs": [
-    {
-      "content": [
-        {
-          "type": "image_url",
-          "image_url": {
-            "url": "data:image/jpeg;base64,{{img_base64}}"
-          }
-        }
-      ]
-    }
-  ],
-  "model": "siglip2"
-}
-```
+OpenSearch Neural Sparse Encoding v1 returns sparse vectors through vLLM's native `/pooling` API. Send those requests to `/pooling` with `x-embedding-model: neural-sparse-v1`; this uses the vLLM pooling API rather than Cohere `/v2/embed`. The checkpoint is ungated and licensed Apache-2.0.

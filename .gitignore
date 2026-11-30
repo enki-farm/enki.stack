@@ -37,5 +37,5 @@ __pycache__
 profiles/*
 !profiles/example
 
-# Ignore upstream kubeflow-hub
-k8s/kubeflow-hub/upstream
+# Ignore own model overrides
+models/enki_*/

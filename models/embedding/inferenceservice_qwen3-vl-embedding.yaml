@@ -2,7 +2,7 @@
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:
-  name: qwen3-vl-embedding
+  name: qwen3-vl
   namespace: inference
 spec:
   predictor:
@@ -69,3 +69,15 @@ spec:
         emptyDir:
           medium: Memory
           sizeLimit: 512Mi
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: qwen3-vl-predictor
+  namespace: inference
+spec:
+  type: Endpoints
+  endpoints:
+    - fqdn:
+        hostname: qwen3-vl-predictor.inference.svc.cluster.local
+        port: 80

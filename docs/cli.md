@@ -22,8 +22,6 @@ python -m pip install -e .
 enkictl --help
 ```
 
-If Hub's gitignored upstream assets are missing, prepare them using the existing
-vendoring procedure in [the Hub guide](kubeflow-hub.md) before deployment.
 Do not apply legacy whole-stack overlays alongside the CLI on the same installation.
 Only fresh installations and subsequent CLI-owned updates are supported; legacy
 resources are never silently adopted.
@@ -59,11 +57,29 @@ enkictl component uninstall kserve -p profiles/customer/profile.yaml --dry-run
 | --- | --- | --- |
 | `certificates` | cert-manager, platform issuance/export, conditional self-signed trust-manager/Bundle | None |
 | `ai-gateway` | Envoy Gateway and AI Gateway controllers/CRDs plus the shared HTTPS Gateway | certificates |
-| `auth` | Dex, connector, auth route and stable Grafana/Hub/LibreChat client identities | ai-gateway |
+| `auth` | Dex, connector, auth route and stable application client identities | ai-gateway |
 | `monitoring` | Prometheus/Grafana/Tempo, dashboards, scrapes, Grafana OAuth and conditional trust reloader | auth |
 | `gpu-operator` | NVIDIA GPU Operator with the existing DGX OS driver | None |
 | `kserve` | KServe, LLMInferenceService and runtime configs | certificates, ai-gateway |
-| `kubeflow-hub` | Hub/MySQL/PostgreSQL/Zot, credentials and protected publication | auth |
+| `zot` | Authenticated OCI registry, storage, route and KServe pull credentials | ai-gateway |
+
+KServe includes the KitOps ClusterStorageContainer for `kit://` ModelKits.
+Zot creates `inference/kit-secret` with its read-only credentials. For other
+registries, namespaces or installations without Zot, provide appropriate
+`KIT_USER` and `KIT_PASSWORD` keys in `kit-secret`. Image-pull Secrets such as
+`zot-pull` do not supply these credentials to the KitOps process. Custom
+predictors specify the URI in their `STORAGE_URI` environment variable.
+Zot reinstalls restore its credentials in the managed `inference/kit-secret`;
+use a separate namespace for KitOps credentials for another registry.
+
+Zot is included in the full-core defaults and requires the profile's domain and
+TLS settings and creates the `zot` and `inference` namespaces.
+
+```bash
+enkictl init --component zot -p profiles/customer/profile.yaml
+enkictl validate zot -p profiles/customer/profile.yaml --render
+enkictl component install zot -p profiles/customer/profile.yaml
+```
 
 These are supported stack configurations, not the minimum upstream product
 dependencies. In particular, Envoy Gateway and AI Gateway deliberately remain
@@ -154,7 +170,7 @@ and KServe's controller does not require GPU Operator or advertised GPU capacity
 
 Only selected components being installed/reconciled require their secrets and
 assets. For example, a standalone GPU installation needs no domain, TLS, Dex
-connector, storage class or vendored Hub assets:
+connector or storage class:
 
 ```yaml
 schema_version: 1
@@ -171,7 +187,7 @@ enkictl component install gpu-operator -p profiles/gpu/profile.yaml
 Use the same profile when adding other components to that installation.
 `gpu-operator` rejects AKS or `gpu: existing` rather than overriding intent.
 Non-GPU targets need domain/TLS. Auth loads its connector; monitoring needs
-`auth.grafana_viewer_group`, and Hub needs `auth.hub_group`.
+`auth.grafana_viewer_group`.
 Already-installed certificate/auth dependencies do not require re-supplying
 their solver/connector inputs for a consumer-only operation. Complete existing
 profiles remain valid for fresh installations.
@@ -279,7 +295,7 @@ Dry-run renders dependencies without applying them; dependent live checks are
 explicitly deferred when the dependencies still need installation.
 
 LibreChat uses Dex-only login with PKCE and a group restriction:
-`auth.chat_group`, or `auth.hub_group` when omitted. Email/password login,
+`auth.chat_group`, or `auth.access_group` when omitted. Email/password login,
 local registration and public shared links are disabled. Social account
 creation is available only through OpenID. The auth component owns the
 `librechat` client and its callback at `https://chat.<domain>/oauth/openid/callback`.
@@ -287,6 +303,20 @@ On older CLI installations, first run `enkictl component install auth` with the
 same profile to register the client, then reinstall LibreChat. The addon
 checks the callback and matching credentials before upgrading. Self-signed
 profiles mount the platform CA bundle without disabling TLS verification.
+
+Scheduled Chats are enabled as an experimental LibreChat feature. All users
+allowed by the Dex group gate can create schedules, subject to the upstream
+defaults of 10 schedules per user, a 60-minute minimum interval, automatic
+disable after 5 consecutive failures, and at most 5 admitted runs. The addon
+provides a dedicated authenticated Redis Streams service for resumable and
+approval-paused agent runs; Redis is not shared with the optional CodeAPI
+service. MongoDB remains the durable default checkpointer. The Redis instance
+uses one profile-backed PVC with AOF persistence; it survives pod restarts but
+is not highly available or a backup. NetworkPolicy restrictions depend on a
+CNI that enforces them. MCP consent is not enabled by default, so scheduled
+runs cannot perform MCP actions that require interactive authorization.
+LibreChat v0.8.8 also requires `USE_REDIS=true` to initialize the Redis client
+used by streams; this enables Redis-backed caching and session storage too.
 
 Artifacts use `bundler.<domain>` for React and per-preview
 `*.bundler.<domain>` hosts for static previews. Both routes require Dex login
@@ -315,7 +345,8 @@ addons:
 ```
 
 The CLI reuses the existing LibreChat/RAG Secrets on rerun, otherwise creates
-stable credentials and saves them locally. Crawl4AI shim and API credentials
+stable credentials, including the Redis password, and saves them locally.
+Crawl4AI shim and API credentials
 are read from its Kubernetes Secret when not supplied locally.
 `ENKI_GATEWAY_API_KEY` defaults to the current local placeholder
 (`sk-local-vllm`) if omitted; set a real key if gateway authentication is
@@ -362,13 +393,11 @@ before removing SearXNG or Crawl4AI; full-profile uninstall uses dependency orde
 | Chart pins and platform values | `helm/platform.yaml` and existing Helm/Kustomize assets |
 | Arbitrary namespace/version flags, CRD takeover | Not exposed; fixed stack topology/pins and no adoption |
 | Dashboards-only, skip-tempo, skip-crds | Not exposed; reconcile the monitoring component |
-| Hub services-only/`--publish` split | Protected Hub/Zot configuration is installed together |
-| Legacy Hub env-file credential/HF-token import | Not imported; manage unsupported catalog token inputs separately |
 | Gateway usage-rate-limiting flag | Outside core scope; manual addon assets remain |
 | SearXNG/Crawl4AI shell installers | `enkictl addon install/uninstall searxng` / `crawl4ai` |
 
 The addon commands refuse to adopt unmanaged resources or releases. Independent
-model, addon and Hub vendoring scripts remain separate.
+model and addon scripts remain separate.
 
 ## Configure a profile
 
@@ -413,7 +442,7 @@ JSON inventories remain readable and are copied to `inventory.yaml` on the next
 write. Moving a profile changes its local inventory lookup path.
 
 Fixed service origins are `https://auth.<domain>`,
-`https://grafana.<domain>`, `https://hub.<domain>` and `https://zot.<domain>`.
+`https://grafana.<domain>` and `https://zot.<domain>`.
 Configure DNS/network access to the shared HTTPS Gateway separately. `ai` is
 reserved for separately installed models, not published by this CLI.
 
@@ -551,8 +580,8 @@ installed. Use individual addon commands for namespace, version, image or
 uploads-migration overrides; profile-wide installation uses addon defaults.
 
 The core install contains cert-manager, Gateway/AI Gateway, Dex,
-Prometheus/Grafana/Tempo, optional Spark GPU Operator, KServe and standalone
-Hub/MySQL/PostgreSQL/Zot. Top-level install also includes explicitly selected
+Prometheus/Grafana/Tempo, optional Spark GPU Operator, KServe and Zot.
+Top-level install also includes explicitly selected
 optional addons (including LibreChat). Models remain separate: the core CLI does
 not install model endpoints or their machine-authentication policy. Install the
 [Gateway API-key policy](authentication.md#machine-access-gateway-api-keys)

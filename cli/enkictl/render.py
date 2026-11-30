@@ -110,8 +110,6 @@ class Deployment:
         if isinstance(value, str):
             if self.profile.domain:
                 value = value.replace("zer0.garden", self.profile.domain)
-            if self.profile.auth and self.profile.auth.hub_group:
-                value = value.replace("enki-farm:core", self.profile.auth.hub_group)
             return value
         return value
 

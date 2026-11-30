@@ -1,5 +1,6 @@
 import copy
 import io
+import json
 import re
 from pathlib import Path
 
@@ -12,6 +13,33 @@ from enkictl.render import Deployment, documents, resource
 from enkictl.tools import Runner
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_kserve_composes_kitops_storage_container(config):
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["kserve"])
+    deployment.compose()
+
+    kitops = next(
+        doc for doc in deployment.resources["kserve"] if doc["metadata"]["name"] == "kitops"
+    )
+    assert kitops["kind"] == "ClusterStorageContainer"
+    assert kitops["spec"]["container"]["name"] == "storage-initializer"
+    assert kitops["spec"]["supportedUriFormats"] == [{"prefix": "kit://"}]
+
+
+def test_zot_explicit_group_overrides_fallback(config):
+    config.profile.auth.zot_group = "other:readers"
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["zot"])
+    deployment.compose()
+    zot = deployment.resources["zot"]
+    config_map = next(doc for doc in zot if doc["kind"] == "ConfigMap")
+    zot_config = json.loads(config_map["data"]["config.json"])
+    policies = zot_config["http"]["accessControl"]["repositories"]["models/**"]["policies"]
+    assert policies[-1]["groups"] == ["other:readers"]
+    policy = next(doc for doc in zot if doc["kind"] == "SecurityPolicy")
+    assert policy["spec"]["authorization"]["rules"][0]["principal"]["jwt"]["claims"][0][
+        "values"
+    ] == ["other:readers"]
 
 
 def test_mark_preserves_kserve_podspec():
@@ -144,6 +172,31 @@ def test_real_kustomize_composition(config, platform, mode):
         if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "dex-config"
     )
     dex = documents(clients["data"]["config.yaml"])[0]
+    zot_client = next(client for client in dex["staticClients"] if client["id"] == "zot")
+    assert set(zot_client["redirectURIs"]) == {
+        "https://zot-ui.platform.internal/oauth2/callback",
+        "https://zot-ui.platform.internal/zot/auth/callback/oidc",
+    }
+    zot = deployment.resources["zot"]
+    zot_config = json.loads(
+        next(doc for doc in zot if doc["kind"] == "ConfigMap")["data"]["config.json"]
+    )
+    policies = zot_config["http"]["accessControl"]["repositories"]["models/**"]["policies"]
+    assert policies[-1] == {"groups": ["test:core"], "actions": ["read"]}
+    assert zot_config["http"]["auth"]["secureSession"] is True
+    assert zot_config["log"]["level"] == "warn"
+    policy = next(doc for doc in zot if doc["kind"] == "SecurityPolicy")
+    assert policy["spec"]["authorization"]["defaultAction"] == "Deny"
+    assert policy["spec"]["authorization"]["rules"][0]["principal"]["jwt"]["claims"][0][
+        "values"
+    ] == ["test:core"]
+    routes = {doc["metadata"]["name"]: doc for doc in zot if doc["kind"] == "HTTPRoute"}
+    assert routes["zot"]["spec"]["hostnames"] == ["zot.platform.internal"]
+    assert routes["zot"]["spec"]["rules"][0]["matches"][0]["path"]["value"] == "/v2"
+    assert routes["zot-ui"]["spec"]["hostnames"] == ["zot-ui.platform.internal"]
+    assert any(
+        doc["kind"] == "Backend" and doc["metadata"]["name"] == "zot-dex" for doc in zot
+    ) == (mode == "self-signed")
     client = next(client for client in dex["staticClients"] if client["id"] == "librechat")
     assert client["redirectURIs"] == ["https://chat.platform.internal/oauth/openid/callback"]
     assert client["secretEnv"] == "LIBRECHAT_CLIENT_SECRET"
@@ -157,12 +210,6 @@ def test_real_kustomize_composition(config, platform, mode):
         doc["metadata"].get("namespace") == "librechat"
         for docs in deployment.resources.values()
         for doc in docs
-    )
-    hub = deployment.resources["hub"]
-    assert any(doc["kind"] == "SecurityPolicy" for doc in hub)
-    pvcs = [doc for doc in hub if doc["kind"] == "PersistentVolumeClaim"]
-    assert pvcs and all(
-        doc["spec"]["storageClassName"] == config.profile.storage_class for doc in pvcs
     )
     issuer = deployment.resources["certificate"][0]
     if mode == "self-signed":

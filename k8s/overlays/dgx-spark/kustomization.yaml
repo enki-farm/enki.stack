@@ -18,7 +18,6 @@ resources:
   #- ../../../models/default
   #- ../../monitoring
   - ../../addons/nemo-guardrails
-  # Core Hub is managed separately by the CLI kubeflow-hub component.
   # Its Secret lifecycle and upstream patches must not be bypassed by a raw apply.
 
 labels:

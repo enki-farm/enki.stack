@@ -222,11 +222,7 @@ def initialize(
                 ),
             )
             if section == "all" and not component_selection_is_explicit:
-                selected_components = [
-                    name
-                    for name in REGISTRY
-                    if name != "gpu-operator" or draft["gpu"] == "operator"
-                ]
+                selected_components = defaults(draft["gpu"])
                 needed = resolve(selected_components)
         if section in {"all", "selection"}:
             try:
@@ -367,14 +363,17 @@ def initialize(
                 )
             draft["auth"] = {
                 "connector": "connector.yaml",
-                "hub_group": prompt("Hub access group", auth.get("hub_group", ""))
-                if "kubeflow-hub" in needed
-                else auth.get("hub_group", ""),
+                "access_group": auth.get("access_group", auth.get("hub_group", "")),
                 "chat_group": prompt(
-                    "LibreChat access group (empty uses Hub group)", auth.get("chat_group", "")
+                    "LibreChat access group (empty uses access group)", auth.get("chat_group", "")
                 )
                 if "librechat" in selected_addons
                 else auth.get("chat_group", ""),
+                "zot_group": prompt(
+                    "Zot UI access group (empty uses access group)", auth.get("zot_group", "")
+                )
+                if "zot" in needed
+                else auth.get("zot_group", ""),
                 "grafana_viewer_group": prompt(
                     "Grafana viewer group", auth.get("grafana_viewer_group", "")
                 )

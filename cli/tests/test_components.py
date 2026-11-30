@@ -1,14 +1,17 @@
+import base64
 import copy
+import json
 import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import bcrypt
 import pytest
 from test_lifecycle import Cluster
 from typer.testing import CliRunner
 
-from enkictl.components import REGISTRY, defaults, removal, resolve
+from enkictl.components import REGISTRY, defaults, removal, resolve, zot
 from enkictl.components.base import COMPONENT_LABEL
 from enkictl.config import Configuration, StackError, dump, private_write, read_yaml, stack_root
 from enkictl.lifecycle import Installation, identity
@@ -35,7 +38,8 @@ def test_dependency_closure_and_defaults():
     assert resolve(["gpu-operator"]) == ["gpu-operator"]
     assert "gpu-operator" not in defaults("existing")
     assert "gpu-operator" in defaults("operator")
-    assert "kserve" not in resolve(["kubeflow-hub"])
+    assert "zot" in defaults("existing")
+    assert resolve(["zot"]) == ["certificates", "ai-gateway", "auth", "zot"]
 
 
 def test_invalid_graph_and_unknown_targets(monkeypatch):
@@ -117,6 +121,225 @@ def test_gpu_defaults_are_applied_before_helm(config, tmp_path, monkeypatch):
     assert events[-2:] == ["LimitRange", "helm"]
 
 
+def test_zot_install_generates_credentials_in_owned_namespaces(config, tmp_path, monkeypatch):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.deployment.releases = []
+    installation.deployment.resources["zot"] = [resource("ConfigMap", "zot-ready", "zot")]
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+
+    installation.install()
+
+    auth = installation.runner.get("secret", "zot-auth", "zot")["data"]
+    assert (
+        base64.b64decode(auth["publisher-password"]).decode()
+        == config.secrets.generated["zot-publisher"]
+    )
+    assert (
+        base64.b64decode(auth["kserve-password"]).decode() == config.secrets.generated["zot-kserve"]
+    )
+    htpasswd = base64.b64decode(auth["htpasswd"]).decode().splitlines()
+    assert htpasswd[0].startswith("publisher:")
+    assert bcrypt.checkpw(
+        config.secrets.generated["zot-publisher"].encode(), htpasswd[0].split(":", 1)[1].encode()
+    )
+    pull = installation.runner.get("secret", "zot-pull", "inference")["data"]
+    docker = json.loads(base64.b64decode(pull[".dockerconfigjson"]))
+    token = docker["auths"]["zot.platform.internal"]["auth"]
+    assert base64.b64decode(token).decode() == "kserve:" + config.secrets.generated["zot-kserve"]
+    kit = installation.runner.get("secret", "kit-secret", "inference")
+    assert base64.b64decode(kit["data"]["KIT_USER"]).decode() == "kserve"
+    assert base64.b64decode(kit["data"]["KIT_PASSWORD"]) == base64.b64decode(
+        auth["kserve-password"]
+    )
+    assert kit["metadata"]["labels"][COMPONENT_LABEL] == "zot"
+    assert any(
+        record["name"] == "kit-secret"
+        and record["namespace"] == "inference"
+        and record["component"] == "zot"
+        and record["status"] == "applied"
+        for record in installation.state["resources"]
+    )
+    installation.credentials("zot")
+    assert installation.runner.get("secret", "kit-secret", "inference")["data"] == kit["data"]
+    assert installation.runner.get("namespace", "kubeflow") is None
+
+
+def test_zot_ui_session_recovers_and_rejects_drift(config, tmp_path, monkeypatch):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.deployment.releases = []
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+    installation.install()
+    session_key = config.secrets.generated.pop("zot-session")
+
+    zot.preflight(installation)
+    assert config.secrets.generated["zot-session"] == session_key
+    config.secrets.generated["zot-session"] = "b" * 64
+    ui = next(
+        secret
+        for secret in zot.credentials(installation.deployment)
+        if secret.name == "zot-ui-auth"
+    )
+    with pytest.raises(StackError, match="Credential mismatch zot/zot-ui-auth:session.json"):
+        installation.check_credentials(ui.namespace, ui.name, ui.values)
+
+
+def test_zot_ui_does_not_replace_registered_missing_session(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.state["credentials"]["zot-session"] = {"component": "zot"}
+    with pytest.raises(StackError, match="Restore missing generated credential: zot-session"):
+        installation.credentials()
+
+
+def test_zot_ui_adds_session_to_existing_registry(config, tmp_path, monkeypatch):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.deployment.releases = []
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+    installation.install()
+    installation.runner.objects.pop(("secret", "zot", "zot-ui-auth"))
+    installation.state["resources"] = [
+        record for record in installation.state["resources"] if record["name"] != "zot-ui-auth"
+    ]
+    installation.state["credentials"].pop("zot-session")
+    config.secrets.generated.pop("zot-session")
+
+    installation.credentials()
+    assert installation.runner.get("secret", "zot-ui-auth", "zot")
+    assert len(config.secrets.generated["zot-session"]) == 64
+
+
+def test_zot_requires_reconciled_dex_and_matching_client(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.deployment.acting = ["zot"]
+    config.secrets.generated["zot"] = "client-test"
+    with pytest.raises(StackError, match="Reconcile the auth component"):
+        zot.preflight(installation)
+    origin = config.profile.origin("zot-ui")
+    installation.runner.put(
+        resource(
+            "ConfigMap",
+            "dex-config",
+            "dex",
+            data={
+                "config.yaml": dump(
+                    {
+                        "staticClients": [
+                            {
+                                "id": "zot",
+                                "secretEnv": "ZOT_CLIENT_SECRET",
+                                "redirectURIs": [
+                                    origin + "/oauth2/callback",
+                                    origin + "/zot/auth/callback/oidc",
+                                ],
+                            }
+                        ]
+                    }
+                )
+            },
+        )
+    )
+    installation.runner.put(
+        resource(
+            "Secret",
+            "dex-secrets",
+            "dex",
+            data={"ZOT_CLIENT_SECRET": base64.b64encode(b"different").decode()},
+        )
+    )
+    with pytest.raises(StackError, match="Restore the existing Dex Zot client"):
+        zot.preflight(installation)
+    config.secrets.generated["zot"] = "different"
+    zot.preflight(installation)
+
+
+def test_component_credentials_are_generated_only_in_first_phase(config, tmp_path, monkeypatch):
+    installation = managed(config, tmp_path, ["monitoring"])
+    installation.deployment.releases = []
+    calls = []
+    monkeypatch.setattr(installation, "credentials", lambda component=None: calls.append(component))
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+
+    installation.install()
+
+    assert calls.count("monitoring") == 1
+
+
+def test_zot_preflight_requires_verified_legacy_data_restore(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    config.secrets.generated.update({"zot-hub": "hub-test", "zot-kserve": "kserve-test"})
+    installation.runner.put(resource("PersistentVolumeClaim", "zot-data", "kubeflow"))
+
+    with pytest.raises(StackError, match="Legacy Zot data exists"):
+        zot.preflight(installation)
+
+    destination = resource("PersistentVolumeClaim", "zot-data", "zot")
+    destination["metadata"]["annotations"] = {
+        "enki.stack/zot-migrated-from": "kubeflow/zot-data",
+        "enki.stack/zot-migration-verified": "true",
+    }
+    live = installation.runner.put(destination)
+    zot.preflight(installation)
+    installation.check_owned(identity(destination), live)
+
+
+def test_zot_preflight_refuses_existing_data_without_auth(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    installation.runner.put(resource("PersistentVolumeClaim", "zot-data", "zot"))
+
+    with pytest.raises(StackError, match="without zot/zot-auth"):
+        zot.preflight(installation)
+
+
+def test_zot_writer_migration_reuses_existing_password(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    config.secrets.generated.update(
+        {
+            "zot-hub": "writer-test",
+            "zot-kserve": "reader-test",
+            "zot": "client-test",
+            "zot-session": "a" * 64,
+        }
+    )
+    installation.runner.put(
+        resource(
+            "Secret",
+            "zot-auth",
+            "zot",
+            data={
+                "hub-password": base64.b64encode(b"writer-test").decode(),
+                "kserve-password": base64.b64encode(b"reader-test").decode(),
+            },
+        )
+    )
+
+    zot.preflight(installation)
+
+    assert config.secrets.generated["zot-publisher"] == "writer-test"
+    secret = zot.credentials(installation.deployment)[0]
+    installation.check_credentials(secret.namespace, secret.name, secret.values)
+    assert secret.values["publisher-password"] == "writer-test"
+    writer_hash = secret.values["htpasswd"].splitlines()[0].split(":")[1].encode()
+    assert bcrypt.checkpw(b"writer-test", writer_hash)
+
+
+def test_zot_writer_migration_rejects_mismatched_local_credential(config, tmp_path):
+    installation = managed(config, tmp_path, ["zot"])
+    config.secrets.generated["zot-publisher"] = "different"
+    installation.runner.put(
+        resource(
+            "Secret",
+            "zot-auth",
+            "zot",
+            data={"hub-password": base64.b64encode(b"existing").decode()},
+        )
+    )
+    with pytest.raises(StackError, match="differs from local credentials"):
+        zot.preflight(installation)
+
+
 def test_auth_without_consumer_groups_or_hub_assets(profile_path, tmp_path):
     values = Configuration(profile_path).profile.model_dump()
     values["auth"] = {"connector": "connector.yaml"}
@@ -144,16 +367,15 @@ def test_auth_without_consumer_groups_or_hub_assets(profile_path, tmp_path):
     deployment = next(doc for doc in d.resources["auth"] if doc["kind"] == "Deployment")
     assert deployment["spec"]["template"]["metadata"]["annotations"]["checksum/dex-config"]
     assert not any("kubeflow" in path or "monitoring" in path for path in loaded)
-    assert not d.resources["hub"] and not d.resources["content"]
     d.root = tmp_path
     installation = Installation(d)
     installation.credentials("auth")
     assert set(config.secrets.generated) == {
         "grafana",
-        "hub",
         "librechat",
         "activepieces",
         "bundler",
+        "zot",
     }
     assert installation.credential_names() == [("dex", "dex-secrets")]
     assert installation.runner.get("secret", "dex-secrets", "dex")
@@ -274,12 +496,12 @@ def test_component_labels_propagate_to_pods_and_persistent_data():
             spec={"template": {}, "volumeClaimTemplates": [{"metadata": {"name": "data"}}]},
         ),
         "install",
-        "kubeflow-hub",
+        "monitoring",
     )
-    assert doc["spec"]["template"]["metadata"]["labels"][COMPONENT_LABEL] == "kubeflow-hub"
+    assert doc["spec"]["template"]["metadata"]["labels"][COMPONENT_LABEL] == "monitoring"
     assert (
         doc["spec"]["volumeClaimTemplates"][0]["metadata"]["labels"][COMPONENT_LABEL]
-        == "kubeflow-hub"
+        == "monitoring"
     )
     assert doc["metadata"]["labels"][LABEL] == "install"
 
@@ -327,7 +549,7 @@ def test_incremental_engine_install_remove_reinstall(config, tmp_path, monkeypat
     assert all(item["status"] == "installed" for item in installation.state["components"].values())
     assert not installation.runner.get("namespace", "observability")
     assert not installation.runner.get("namespace", "kubeflow")
-    oauth = {key: config.secrets.generated[key] for key in ("grafana", "hub")}
+    oauth = {key: config.secrets.generated[key] for key in ("grafana", "librechat")}
 
     next_d = Deployment(config, ROOT, installation.runner, ["monitoring"])
     next_d.root = tmp_path

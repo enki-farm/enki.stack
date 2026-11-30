@@ -1,0 +1,78 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: zot-ui-auth
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: zot-ui
+  oidc:
+    provider:
+      issuer: https://auth.zer0.garden
+      authorizationEndpoint: https://auth.zer0.garden/auth
+      tokenEndpoint: https://auth.zer0.garden/token
+    clientID: zot
+    clientSecret:
+      name: zot-ui-auth
+    redirectURL: https://zot-ui.zer0.garden/oauth2/callback
+    scopes: [openid, email, profile, groups, offline_access]
+    forwardIDToken:
+      header: X-Envoy-Zot-ID-Token
+    passThroughAuthHeader: false
+    cookieConfig:
+      sameSite: Lax
+    cookieDomain: zot-ui.zer0.garden
+    denyRedirect:
+      headers:
+        - name: X-Requested-With
+          type: Exact
+          value: XMLHttpRequest
+  jwt:
+    providers:
+      - name: zot-dex
+        issuer: https://auth.zer0.garden
+        audiences: [zot]
+        remoteJWKS:
+          uri: https://auth.zer0.garden/keys
+        extractFrom:
+          headers:
+            - name: X-Envoy-Zot-ID-Token
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: zot-members
+        action: Allow
+        principal:
+          jwt:
+            provider: zot-dex
+            claims:
+              - name: groups
+                valueType: StringArray
+                values: []
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: zot-ui
+spec:
+  parentRefs:
+    - name: envoy-ai-gateway-basic
+      namespace: envoy-ai-gateway-system
+      sectionName: https
+  hostnames: [zot-ui.zer0.garden]
+  rules:
+    - filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: [X-Envoy-Zot-ID-Token, Authorization]
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Cache-Control
+                value: private, no-store
+              - name: Referrer-Policy
+                value: no-referrer
+      backendRefs:
+        - name: zot
+          port: 8080

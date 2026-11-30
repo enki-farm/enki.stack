@@ -77,25 +77,6 @@ scoped to `chat.zer0.garden`; both must retain their original Host header.
 
 ---
 
-## 1) Kubeflow Model Registry
-
-Purpose: placeholder model-registry addon scaffold for future cluster work.
-
-### Install
-
-```bash
-kubectl apply -k k8s/addons/kubeflow-model-registry
-```
-
-Or:
-
-```bash
-cd k8s/addons/kubeflow-model-registry
-kubectl apply -k .
-```
-
----
-
 ## 2) ComfyUI
 
 Purpose: run ComfyUI on one GPU using `ghcr.io/enki-farm/comfyui` (built from
@@ -145,7 +126,7 @@ as installed in the profile. It manages the LibreChat
 chart, RAG/PostgreSQL resources, upload PVC and HTTPRoute together, and refuses
 to adopt resources or releases not already owned in its profile inventory. The
 initial addon configuration targets `dgx-spark` only.
-Login uses Dex with the profile's `auth.chat_group` (or `auth.hub_group` fallback).
+Login uses Dex with the profile's `auth.chat_group` (or `auth.access_group` fallback).
 Local login and registration are disabled. Reconcile the `auth` component first
 when upgrading a CLI deployment that predates the LibreChat Dex client.
 
@@ -278,7 +259,6 @@ Uninstall LibreChat before removing its dependencies.
 
 ```bash
 kubectl apply -k models/default
-kubectl apply -k k8s/addons/kubeflow-model-registry
 enkictl addon install searxng -p profiles/customer/profile.yaml
 enkictl addon install crawl4ai -p profiles/customer/profile.yaml
 enkictl addon install librechat -p profiles/customer/profile.yaml

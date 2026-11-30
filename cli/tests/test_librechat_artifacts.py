@@ -50,6 +50,33 @@ def test_codeapi_api_policy_only_allows_librechat_pods():
     assert "from" not in unrelated["spec"]["ingress"][0]
 
 
+def test_redis_streams_only_allows_librechat_pods(addon):
+    policy = next(
+        doc
+        for doc in addon.deployment.resources["content"]
+        if doc["kind"] == "NetworkPolicy"
+        and doc["metadata"]["name"] == "librechat-redis-streams"
+    )
+    assert policy["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "librechat-redis-streams"
+    }
+    assert policy["spec"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "librechat-librechat",
+                            "app.kubernetes.io/instance": "librechat",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 6379}],
+        }
+    ]
+
+
 @pytest.fixture
 def addon(profile_path, monkeypatch):
     monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
@@ -70,7 +97,11 @@ def test_both_bundlers_use_profile_https_origin(addon):
 
 def test_bundler_is_internal_pinned_and_nonroot(addon):
     content = addon.deployment.resources["content"]
-    service = next(doc for doc in content if doc["kind"] == "Service")
+    service = next(
+        doc
+        for doc in content
+        if doc["kind"] == "Service" and doc["metadata"]["name"] == "librechat-bundler"
+    )
     assert service["spec"]["type"] == "ClusterIP"
     assert not service["spec"].get("externalIPs")
     workload = next(doc for doc in content if doc["kind"] == "Deployment")
@@ -83,7 +114,11 @@ def test_bundler_is_internal_pinned_and_nonroot(addon):
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     assert container["readinessProbe"]["httpGet"]["path"] == "/index.html"
     assert workload["spec"]["template"]["metadata"]["annotations"]["checksum/bundler-config"]
-    network = next(doc for doc in content if doc["kind"] == "NetworkPolicy")
+    network = next(
+        doc
+        for doc in content
+        if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "librechat-bundler"
+    )
     assert network["spec"]["podSelector"]["matchLabels"] == service["spec"]["selector"]
     assert network["spec"]["ingress"][0]["from"] == [
         {
@@ -273,7 +308,7 @@ def test_bundler_callback_is_required_before_install(addon, monkeypatch):
 @pytest.fixture
 def old_auth(config, tmp_path):
     config.secrets.generated.update(
-        grafana="grafana-key", hub="hub-key", librechat="chat-key", activepieces="ap-key"
+        grafana="grafana-key", librechat="chat-key", activepieces="ap-key"
     )
     deployment = Deployment(config, ROOT, Cluster(), ["auth"])
     deployment.root = tmp_path

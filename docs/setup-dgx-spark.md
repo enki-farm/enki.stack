@@ -32,7 +32,7 @@ with `driver.enabled=false`, managing the toolkit/device plugin/DCGM rather than
 replacing DGX OS's driver. Select `existing` to leave GPU management external.
 
 Full-core installation includes certificates, AI Gateway, Dex, monitoring,
-optional GPU Operator, KServe and [standalone Hub](kubeflow-hub.md). It does not
+optional GPU Operator, KServe and [Zot](../k8s/zot/README.md). It does not
 deploy models. Top-level install also installs any optional addons selected
 during init, after their component prerequisites. Do not apply a legacy whole-stack overlay on top:
 it bypasses CLI ownership and may include model resources.

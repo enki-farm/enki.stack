@@ -1,8 +1,7 @@
 apiVersion: aigateway.envoyproxy.io/v1beta1
 kind: AIGatewayRoute
 metadata:
-  name: embedding-model
-  namespace: inference
+  name: text2img-model
   labels:
     require-api-key: "true"
 spec:
@@ -18,9 +17,9 @@ spec:
         - headers:
             - type: Exact
               name: x-ai-eg-model
-              value: embedding
+              value: flux-2-klein-4b
       modelsOwnedBy: enki.stack
       backendRefs:
-        - name: embedding-backend
+        - name: flux-2-klein-4b-backend
       timeouts:
         request: 30m

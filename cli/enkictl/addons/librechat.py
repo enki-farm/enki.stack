@@ -54,6 +54,7 @@ BUNDLER_SECRET = "librechat-bundler-oidc"
 CODEAPI_SECRET = "codeapi-credentials"
 CODEAPI_URL = "http://codeapi-api.librechat.svc.cluster.local:3112"
 CODEAPI_JWT_KID = "enki-codeapi-ed25519-1"
+REDIS_STREAMS_SERVICE = "librechat-redis-streams"
 CRAWL_NAMESPACE = "crawl4ai"
 CRAWL_SECRET = "crawl4ai-credentials"
 SECRET_KEYS = (
@@ -67,6 +68,7 @@ SECRET_KEYS = (
     "CRAWL4AI_API_TOKEN",
     "OPENID_CLIENT_SECRET",
     "OPENID_SESSION_SECRET",
+    "REDIS_PASSWORD",
     "CODEAPI_JWT_PRIVATE_KEY",
 )
 CODEAPI_SECRET_KEYS = (
@@ -213,9 +215,11 @@ class LibreChatAddon:
         if not self.config.profile.domain or not self.config.profile.tls:
             raise StackError("LibreChat addon requires profile domain and tls configuration")
         auth = self.config.profile.auth
-        if not auth or not (auth.chat_group or auth.hub_group):
-            raise StackError("LibreChat requires auth.chat_group or auth.hub_group for Dex access")
-        self.chat_group = auth.chat_group or auth.hub_group
+        if not auth or not (auth.chat_group or auth.access_group):
+            raise StackError(
+                "LibreChat requires auth.chat_group or auth.access_group for Dex access"
+            )
+        self.chat_group = auth.chat_group or auth.access_group
         self.root = root.resolve()
         self.namespace = namespace
         self.uploads_archive = uploads_archive.resolve() if uploads_archive else None
@@ -237,6 +241,15 @@ class LibreChatAddon:
         assert p.domain and p.tls
         rendered_rag = self.runner.render(self.root / "k8s/addons/librechat/rag")
         self.deployment.resources["content"] = documents(rendered_rag)
+        redis_streams = documents(
+            (self.root / "k8s/addons/librechat/redis-streams.yaml").read_text()
+        )
+        for doc in redis_streams:
+            doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
+            if doc["kind"] == "StatefulSet":
+                for claim in doc["spec"]["volumeClaimTemplates"]:
+                    claim["spec"]["storageClassName"] = p.storage_class
+        self.deployment.resources["content"].extend(redis_streams)
         for doc in self.deployment.resources["content"]:
             doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
             if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "librechat-rag-api":
@@ -302,6 +315,12 @@ class LibreChatAddon:
                 "DOMAIN_CLIENT": f"https://chat.{p.domain}",
                 "DOMAIN_SERVER": f"https://chat.{p.domain}",
                 "RAG_API_URL": "http://librechat-rag-api:8000",
+                # v0.8.8 only initializes its shared ioredis client when USE_REDIS is enabled.
+                "USE_REDIS": "true",
+                "USE_REDIS_STREAMS": "true",
+                "REDIS_URI": (
+                    f"redis://{REDIS_STREAMS_SERVICE}.{self.namespace}.svc.cluster.local:6379"
+                ),
                 "SANDPACK_BUNDLER_URL": p.origin("bundler"),
                 "SANDPACK_STATIC_BUNDLER_URL": f"https://preview.bundler.{p.domain}",
                 "CSP_FRAME_SRC_EXTRA": f"{p.origin('bundler')} https://*.bundler.{p.domain}",
@@ -469,6 +488,7 @@ class LibreChatAddon:
                 "JWT_REFRESH_SECRET",
                 "MEILI_MASTER_KEY",
                 "OPENID_SESSION_SECRET",
+                "REDIS_PASSWORD",
             }:
                 value = random_secrets.token_hex(16 if key == "CREDS_IV" else 32)
             if value:

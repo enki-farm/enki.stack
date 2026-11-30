@@ -23,6 +23,9 @@ def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
         if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "librechat-librechat"
     )
     pod = deployment["spec"]["template"]["spec"]
+    pod_labels = deployment["spec"]["template"]["metadata"]["labels"]
+    assert pod_labels["app.kubernetes.io/name"] == "librechat-librechat"
+    assert pod_labels["app.kubernetes.io/instance"] == "librechat"
     container = pod["containers"][0]
     env = next(
         doc["data"]
@@ -30,6 +33,9 @@ def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
         if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "librechat-librechat-configenv"
     )
     assert env["ALLOW_EMAIL_LOGIN"] == "false"
+    assert env["USE_REDIS"] == "true"
+    assert env["USE_REDIS_STREAMS"] == "true"
+    assert env["REDIS_URI"] == "redis://librechat-redis-streams.librechat.svc.cluster.local:6379"
     assert env["OPENID_ISSUER"] == "https://auth.platform.internal"
     assert env["NODE_EXTRA_CA_CERTS"] == "/etc/enki-trust/ca.crt"
     assert env["SANDPACK_BUNDLER_URL"] == "https://bundler.platform.internal"
@@ -39,6 +45,10 @@ def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
     )
     assert any(
         source.get("secretRef", {}).get("name") == "librechat-credentials-env"
+        for source in container["envFrom"]
+    )
+    assert any(
+        source.get("configMapRef", {}).get("name") == "librechat-librechat-configenv"
         for source in container["envFrom"]
     )
     assert any(

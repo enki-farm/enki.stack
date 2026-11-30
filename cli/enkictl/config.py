@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StackError(Exception):
@@ -83,12 +83,17 @@ TLS = Annotated[SelfSignedTLS | ACMETLS, Field(discriminator="mode")]
 
 class Auth(StrictModel):
     connector: str = "connector.yaml"
-    hub_group: str = ""
+    access_group: str = Field(
+        default="", validation_alias=AliasChoices("access_group", "hub_group")
+    )
     chat_group: str = ""
+    zot_group: str = ""
     grafana_viewer_group: str = ""
     grafana_admin_group: str = ""
 
-    @field_validator("hub_group", "chat_group", "grafana_viewer_group", "grafana_admin_group")
+    @field_validator(
+        "access_group", "chat_group", "zot_group", "grafana_viewer_group", "grafana_admin_group"
+    )
     @classmethod
     def group(cls, value: str, info) -> str:
         if not value:
@@ -253,18 +258,19 @@ class Configuration:
                 raise StackError("Selected components require domain and tls configuration")
         if "gpu-operator" in self.components and (p.platform != "dgx-spark" or p.gpu != "operator"):
             raise StackError("gpu-operator requires dgx-spark with gpu: operator")
-        for component, field in (
-            ("monitoring", "grafana_viewer_group"),
-            ("kubeflow-hub", "hub_group"),
-        ):
+        for component, field in (("monitoring", "grafana_viewer_group"),):
             if component in self.components and (not p.auth or not getattr(p.auth, field)):
                 raise StackError(f"{component} requires auth.{field}")
+        if "zot" in self.components and (
+            not p.auth or not (p.auth.zot_group or p.auth.access_group)
+        ):
+            raise StackError("zot requires auth.zot_group or auth.access_group")
         missing = sorted(
             key for key in self.references if not self.secrets.connector.get(key, "").strip()
         )
         if missing:
             raise StackError("Missing connector secrets: " + ", ".join(missing))
-        reserved = {"GRAFANA_CLIENT_SECRET", "HUB_CLIENT_SECRET"}
+        reserved = {"GRAFANA_CLIENT_SECRET", "ZOT_CLIENT_SECRET"}
         if self.references & reserved:
             raise StackError("Connector references reserved application credential names")
         tls = self.profile.tls
@@ -306,11 +312,11 @@ def stack_root(explicit: Path | None, components: list[str] | None = None) -> Pa
     required = (
         [asset for name in components for asset in REGISTRY[name].assets]
         if components is not None
-        else ["helm/gateway", "k8s/dex", "k8s/kubeflow-hub/upstream"]
+        else ["helm/gateway", "k8s/dex"]
     )
     for relative in required:
         if not (root / relative).is_dir():
             raise StackError(
-                f"Missing stack assets: {root / relative}; use --stack-root or vendor Hub"
+                f"Missing stack assets: {root / relative}; use --stack-root"
             )
     return root

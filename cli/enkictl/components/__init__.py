@@ -6,8 +6,8 @@ from enkictl.components import (
     certificates,
     gpu_operator,
     kserve,
-    kubeflow_hub,
     monitoring,
+    zot,
 )
 from enkictl.config import StackError
 
@@ -20,7 +20,7 @@ REGISTRY = {
         monitoring.COMPONENT,
         gpu_operator.COMPONENT,
         kserve.COMPONENT,
-        kubeflow_hub.COMPONENT,
+        zot.COMPONENT,
     )
 }
 

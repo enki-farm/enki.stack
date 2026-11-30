@@ -1,0 +1,75 @@
+info:
+  name: Omni - Image Generation
+  type: http
+  seq: 20
+
+http:
+  method: POST
+  url: "{{AI_URL}}/v1/images/generations"
+  body:
+    type: json
+    data: |-
+      {
+        "prompt": "A dragon flying over a mountain lake at sunrise",
+        "model": "fast",
+        "n": 1,
+        "size": "1024x1024",
+        "response_format": "b64_json",
+        "user": "bruno",
+        "negative_prompt": "blurry, low quality",
+        "num_inference_steps": 30,
+        "guidance_scale": 7.0,
+        "true_cfg_scale": 7.0,
+        "seed": 420
+      }
+  auth:
+    type: bearer
+    token: "{{process.env.ENKI_STACK_AI_API_KEY}}"
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.status >= 200 && res.status < 300) {
+          if (Array.isArray(res.body?.data) && res.body.data.length > 0) {
+            const images = res.body.data.map((image, index) => {
+              if (typeof image.b64_json !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.b64_json)) {
+                throw new Error(`Image ${index + 1} has no valid b64_json data.`);
+              }
+              return `<img src="data:image/png;base64,${image.b64_json}" alt="Generated image ${index + 1}" style="border:1px dashed grey; max-width:100%; max-height:100%" />`;
+            });
+            bru.visualize("html", {
+              name: "Image Preview",
+              content: images.join("\n")
+            });
+          } else {
+            console.warn("No JSON image data to preview. Use response_format: b64_json for visualization.");
+          }
+        } else {
+          console.warn(`Image generation failed with HTTP ${res.status}; see the response for details.`);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+docs: |-
+  Port-forward the text-to-image service before sending this request:
+  kubectl -n inference port-forward svc/img-predictor 8000:80
+
+  The response contains base64-encoded PNG data in data[].b64_json. Set
+  response_format to "file" to receive an image file instead.
+  Open the Visualize tab to preview the images from a b64_json response.
+
+  prompt is required; all other fields are optional. Omit model to use the
+  server's model, or use its served model name. n accepts 1-10 images; size
+  is WIDTHxHEIGHT. user is an identifier for tracking. negative_prompt
+  describes what to avoid. num_inference_steps, guidance_scale, and
+  true_cfg_scale control diffusion; their supported values and defaults
+  depend on the model, and unsupported parameters may be ignored. seed
+  makes generation reproducible. Omit optional fields to use server defaults.
+
+  API reference: https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/image_generation_api/#generate-images

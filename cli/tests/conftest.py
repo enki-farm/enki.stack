@@ -20,7 +20,7 @@ def profile_path(tmp_path):
                 "gpu": "operator",
                 "auth": {
                     "connector": "connector.yaml",
-                    "hub_group": "test:core",
+                    "access_group": "test:core",
                     "grafana_viewer_group": "test:users",
                 },
                 "tls": {"mode": "self-signed"},

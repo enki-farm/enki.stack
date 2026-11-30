@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-key"
+
+[[rules.allowlists]]
+description = "Dummy private key in test_tools.py"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^cli/tests/test_tools\.py$''']
+regexes = ['''-----BEGIN PRIVATE KEY-----\\nprivate-key-value\\n-----END PRIVATE KEY-----''']

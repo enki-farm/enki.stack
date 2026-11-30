@@ -205,7 +205,18 @@ class Installation:
             )
 
     def check_owned(self, doc: dict, live: dict) -> None:
-        if live["metadata"].get("labels", {}).get(LABEL) != self.state["id"]:
+        annotations = live["metadata"].get("annotations", {})
+        restored_zot_pvc = (
+            doc.get("kind") == "PersistentVolumeClaim"
+            and doc.get("name") == "zot-data"
+            and doc.get("namespace") == "zot"
+            and annotations.get("enki.stack/zot-migrated-from") == "kubeflow/zot-data"
+            and annotations.get("enki.stack/zot-migration-verified") == "true"
+        )
+        if (
+            live["metadata"].get("labels", {}).get(LABEL) != self.state["id"]
+            and not restored_zot_pvc
+        ):
             raise StackError(f"Foreign resource conflict: {doc['kind']}/{doc['name']}")
         record = next(
             (
@@ -235,6 +246,10 @@ class Installation:
 
     def conflicts(self) -> None:
         self.bind(configuration=True)
+        for name in self.deployment.acting:
+            preflight = REGISTRY[name].preflight
+            if preflight:
+                preflight(self)
         namespaces = {
             doc["metadata"]["name"] for doc in self.runner.json("get", "namespaces")["items"]
         }
@@ -532,25 +547,29 @@ class Installation:
             locked = {
                 "dex-secrets": {
                     "GRAFANA_CLIENT_SECRET",
-                    "HUB_CLIENT_SECRET",
                     "LIBRECHAT_CLIENT_SECRET",
                     "BUNDLER_CLIENT_SECRET",
+                    "ZOT_CLIENT_SECRET",
                 },
                 "oidc-credentials": {"client-secret"},
-                "hub-oidc": {"client-secret"},
                 "grafana-admin": {"admin-user", "admin-password"},
-                "model-registry-db-secrets": {"MYSQL_USER_NAME", "MYSQL_ROOT_PASSWORD"},
-                "model-catalog-postgres": {"POSTGRES_USER", "POSTGRES_PASSWORD"},
-                "zot-auth": {"hub-password", "kserve-password"},
+                "zot-auth": {"publisher-password", "kserve-password"},
+                "zot-ui-auth": {"client-secret", "openid.json", "session.json"},
             }.get(name, set())
             for key in locked:
                 if (
                     name == "dex-secrets"
-                    and key in {"LIBRECHAT_CLIENT_SECRET", "BUNDLER_CLIENT_SECRET"}
+                    and key
+                    in {"LIBRECHAT_CLIENT_SECRET", "BUNDLER_CLIENT_SECRET", "ZOT_CLIENT_SECRET"}
                     and key not in existing.get("data", {})
                 ):
                     continue
-                stored = base64.b64decode(existing.get("data", {}).get(key, "")).decode()
+                old_key = (
+                    "hub-password" if name == "zot-auth" and key == "publisher-password" else key
+                )
+                stored = base64.b64decode(
+                    existing.get("data", {}).get(key, existing.get("data", {}).get(old_key, ""))
+                ).decode()
                 if stored != values.get(key):
                     raise StackError(
                         f"Credential mismatch {namespace}/{name}:{key}; restore credentials, "
@@ -588,7 +607,7 @@ class Installation:
     def credentials(self, component: str | None = None) -> None:
         generated = self.config.secrets.generated
         # Older auth inventories predate these clients. Never rotate a registered key.
-        for client, title in (("librechat", "LibreChat"), ("bundler", "bundler")):
+        for client, title in (("librechat", "LibreChat"), ("bundler", "bundler"), ("zot", "Zot")):
             if (
                 "auth" in self.deployment.acting
                 and client not in self.state["credentials"]
@@ -637,6 +656,13 @@ class Installation:
                             "Restore missing Dex Activepieces client credential; refusing rotation"
                         )
                 generated["activepieces"] = secrets.token_hex(32)
+        if (
+            "zot" in self.deployment.acting
+            and not generated.get("zot-session")
+            and "zot-session" not in self.state["credentials"]
+            and not self.runner.get("secret", "zot-ui-auth", "zot")
+        ):
+            generated["zot-session"] = secrets.token_hex(32)
         for name, owner in self.required_credentials().items():
             if not generated.get(name):
                 if (
@@ -764,6 +790,10 @@ class Installation:
         self.applied(record, self.runner.get("secret", name, namespace))
 
     def install(self) -> None:
+        for name in self.deployment.acting:
+            preflight = REGISTRY[name].preflight
+            if preflight:
+                preflight(self)
         self.bind(write=True, configuration=True)
         self.state["status"] = "installing"
         self.save()
@@ -781,6 +811,7 @@ class Installation:
             if getattr(self.config.profile.tls, "mode", None) == "self-signed" and namespace in {
                 "observability",
                 "kubeflow",
+                "zot",
             }:
                 self.runner.kubectl(
                     "label", "namespace", namespace, "enki.stack/trust=true", "--overwrite"
@@ -814,7 +845,8 @@ class Installation:
             self.state["components"][self.component]["status"] = "installing"
             self.state["phase"] = phase
             self.save()
-            if phase in {"auth", "monitoring", "hub"}:
+            component_spec = REGISTRY[self.component]
+            if phase == component_spec.phases[0] and component_spec.credentials is not None:
                 self.credentials(self.component)
             # Resource defaults must exist before Helm creates operator-managed pods.
             for doc in self.deployment.resources[phase]:

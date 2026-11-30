@@ -60,6 +60,13 @@ librechat:
     version: 1.3.17
     cache: true
     interface:
+      schedules:
+        use: true
+        create: true
+        maxPerUser: 10
+        minIntervalMinutes: 60
+        autoDisableAfterFailures: 5
+        fireConcurrency: 5
       remoteAgents:
         use: true
         create: true
