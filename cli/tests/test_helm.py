@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
-    from enkictl.addons.librechat import LibreChatAddon
+    from enkictl.components.librechat import LibreChatComponent
 
-    addon = LibreChatAddon(profile_path, ROOT)
+    addon = LibreChatComponent(profile_path, ROOT)
     addon.runner.installation = "test-render-only"
     addon.deployment.render_charts("1.34.0")
     assert_container_resources(addon.deployment.templates["librechat"], "librechat")

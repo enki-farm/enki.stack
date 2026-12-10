@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from test_lifecycle import Cluster
 
-from enkictl.addons.librechat import LibreChatAddon
+from enkictl.components.librechat import LibreChatComponent
 from enkictl.config import StackError, dump, private_write, read_yaml
 from enkictl.lifecycle import Installation
 from enkictl.render import Deployment, resource
@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def addon(profile_path, monkeypatch):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    return LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    return LibreChatComponent(profile_path, ROOT)
 
 
 def test_librechat_requires_auth_component(addon):
@@ -47,7 +47,7 @@ def test_explicit_chat_group_overrides_access_group(addon, profile_path):
     profile = read_yaml(profile_path)
     profile["auth"]["chat_group"] = "chat:members"
     private_write(profile_path, dump(profile))
-    addon = LibreChatAddon(profile_path, ROOT)
+    addon = LibreChatComponent(profile_path, ROOT)
     env = addon.deployment.overrides["librechat"]["librechat"]["configEnv"]
     assert env["OPENID_REQUIRED_ROLE"] == "chat:members"
 
@@ -57,7 +57,7 @@ def test_missing_access_group_fails_closed(addon, profile_path):
     profile["auth"]["access_group"] = ""
     private_write(profile_path, dump(profile))
     with pytest.raises(StackError, match="requires auth.chat_group"):
-        LibreChatAddon(profile_path, ROOT)
+        LibreChatComponent(profile_path, ROOT)
 
 
 def test_self_signed_mounts_ca_without_disabling_tls(addon):
@@ -103,9 +103,7 @@ def test_missing_dex_client_fails_before_render_or_upgrade(addon, monkeypatch):
 
 @pytest.fixture
 def existing_auth(config, tmp_path):
-    config.secrets.generated.update(
-        grafana="grafana-key", activepieces="activepieces-key"
-    )
+    config.secrets.generated.update(grafana="grafana-key")
     deployment = Deployment(config, ROOT, Cluster(), ["auth"])
     deployment.root = tmp_path
     deployment.acting = ["auth"]
@@ -122,7 +120,6 @@ def existing_auth(config, tmp_path):
             "dex",
             data={
                 "GRAFANA_CLIENT_SECRET": b64encode(b"grafana-key").decode(),
-                "ACTIVEPIECES_CLIENT_SECRET": b64encode(b"activepieces-key").decode(),
             },
         ),
         "auth",
@@ -134,7 +131,6 @@ def test_existing_auth_can_add_librechat_client_without_rotating_other_keys(exis
     existing_auth.credentials("auth")
     generated = existing_auth.config.secrets.generated
     assert generated["grafana"] == "grafana-key"
-    assert generated["activepieces"] == "activepieces-key"
     assert len(generated["librechat"]) == 64
     first = generated["librechat"]
     existing_auth.credentials("auth")
@@ -145,40 +141,9 @@ def test_existing_auth_can_add_librechat_client_without_rotating_other_keys(exis
 def test_migration_recovers_existing_dex_client_secret(existing_auth):
     live = existing_auth.runner.get("secret", "dex-secrets", "dex")
     live["data"]["LIBRECHAT_CLIENT_SECRET"] = b64encode(b"existing-client").decode()
-    live["data"]["ACTIVEPIECES_CLIENT_SECRET"] = b64encode(b"activepieces-key").decode()
     existing_auth.runner.put(live)
     existing_auth.credentials("auth")
     assert existing_auth.config.secrets.generated["librechat"] == "existing-client"
-
-
-def test_migration_recovers_existing_activepieces_dex_client_secret(existing_auth):
-    existing_auth.config.secrets.generated.pop("activepieces")
-    existing_auth.state["credentials"]["activepieces"] = {"component": "auth"}
-    live = existing_auth.runner.get("secret", "dex-secrets", "dex")
-    live["data"]["ACTIVEPIECES_CLIENT_SECRET"] = b64encode(b"existing-activepieces").decode()
-    existing_auth.runner.put(live)
-
-    existing_auth.credentials("auth")
-
-    assert existing_auth.config.secrets.generated["activepieces"] == "existing-activepieces"
-
-
-def test_registered_activepieces_client_without_secret_refuses_rotation(existing_auth):
-    existing_auth.config.secrets.generated.pop("activepieces")
-    live = existing_auth.runner.get("secret", "dex-secrets", "dex")
-    live["data"].pop("ACTIVEPIECES_CLIENT_SECRET")
-    existing_auth.runner.put(live)
-    existing_auth.runner.put(
-        resource(
-            "ConfigMap",
-            "dex-config",
-            "dex",
-            data={"config.yaml": dump({"staticClients": [{"id": "activepieces"}]})},
-        )
-    )
-
-    with pytest.raises(StackError, match="Activepieces client credential; refusing rotation"):
-        existing_auth.credentials("auth")
 
 
 def test_registered_client_without_secret_is_not_silently_rotated(existing_auth):

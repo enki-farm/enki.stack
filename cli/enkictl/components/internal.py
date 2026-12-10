@@ -5,17 +5,16 @@ import secrets
 from collections.abc import Callable
 from pathlib import Path
 
-from enkictl.addons.librechat import _decode_secret
 from enkictl.checks import preflight as check_prerequisites
+from enkictl.components.librechat import _decode_secret
 from enkictl.config import Configuration, StackError
 from enkictl.lifecycle import Installation
 from enkictl.render import Deployment, documents, resource
 from enkictl.tools import Runner
 
 
-class InternalAddon:
+class InternalComponent:
     dependencies: tuple[str, ...] = ()
-    addon_dependencies: tuple[str, ...] = ()
     name: str
     secret_keys: tuple[str, ...]
 
@@ -23,7 +22,7 @@ class InternalAddon:
         self.config = Configuration(profile, load_connector=False, targets=[])
         self.config.validate()
         self.namespace = self.name
-        self.owner = f"addon:{self.name}"
+        self.owner = self.name
         self.secret_name = f"{self.name}-credentials"
         self.deployment = Deployment(
             self.config, root.resolve(), Runner(self.config.profile.context), targets=[]
@@ -32,12 +31,12 @@ class InternalAddon:
         self.runner = self.deployment.runner
         self.deployment.resources["content"] = [
             self.deployment.transform(doc)
-            for doc in documents(self.runner.render(root / "k8s/addons" / self.name))
+            for doc in documents(self.runner.render(root / "k8s" / self.name))
         ]
 
     def _credentials(self) -> dict[str, str]:
         existing = _decode_secret(self.runner.get("secret", self.secret_name, self.namespace))
-        local = self.config.secrets.addons.get(self.name, {})
+        local = self.config.secrets.components.get(self.name, {})
         values = {}
         for key in self.secret_keys:
             requested, stored = local.get(key, ""), existing.get(key, "")
@@ -81,15 +80,15 @@ class InternalAddon:
         self.installation.conflicts()
         if values.get("OPENAI_API_KEY") == "sk-local-vllm":
             warnings.append(
-                "Using placeholder gateway API key; set addons.crawl4ai.OPENAI_API_KEY "
+                "Using placeholder gateway API key; set components.crawl4ai.OPENAI_API_KEY "
                 "if gateway authentication is enabled."
             )
         return values, "", warnings
 
     def install(self, values: dict[str, str], _db_password: str = "") -> None:
-        self.config.secrets.addons.setdefault(self.name, {}).update(values)
+        self.config.secrets.components.setdefault(self.name, {}).update(values)
         self.config.save_secrets()
-        state = self.installation.state["addons"].setdefault(self.name, {})
+        state = self.installation.state["components"].setdefault(self.name, {})
         state["status"] = "installing"
         self.installation.save()
         try:
@@ -99,11 +98,11 @@ class InternalAddon:
             if not self.runner.get("namespace", self.namespace):
                 self.installation.apply(namespace, "namespaces")
             for doc in self.deployment.resources["credentials"]:
-                self.installation.apply(doc, "addon")
+                self.installation.apply(doc, "component")
             content = self.deployment.resources["content"]
             for doc in content:
                 if doc["kind"] != "Namespace":
-                    self.installation.apply(doc, "addon")
+                    self.installation.apply(doc, "component")
             self.installation.wait_resources(content)
             state["status"] = "installed"
             self.installation.state["status"] = "installed"
@@ -112,19 +111,19 @@ class InternalAddon:
             state["status"] = "failed"
             self.installation.save()
             raise StackError(
-                f"{self.name} addon install failed; partial inventory retained at "
+                f"{self.name} component install failed; partial inventory retained at "
                 f"{self.installation.path}. Correct the cause and rerun: {exc}"
             ) from None
         finally:
             self.installation.component = None
 
 
-class SearxngAddon(InternalAddon):
+class SearxngComponent(InternalComponent):
     name = "searxng"
     secret_keys = ("SEARXNG_SECRET",)
 
 
-class Crawl4aiAddon(InternalAddon):
+class Crawl4aiComponent(InternalComponent):
     name = "crawl4ai"
     dependencies = ("ai-gateway",)
     secret_keys = ("CRAWL4AI_API_TOKEN", "FIRECRAWL_SHIM_API_KEY", "OPENAI_API_KEY")

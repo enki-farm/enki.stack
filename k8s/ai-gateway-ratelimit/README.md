@@ -1,6 +1,6 @@
 # Usage Rate Limiter
 
-This optional addon is outside the core CLI migration. Its former gateway
+This optional workload is not managed as an `enkictl` component. Its former gateway
 installer flag is retired; `enkictl component install ai-gateway` does not enable or
 preserve a manually layered rate limiter. The manifests and values remain for
 independently reviewed manual deployment, not as a supported component command.

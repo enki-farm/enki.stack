@@ -104,12 +104,12 @@ def test_mark_labels_workload_podtemplates(kind):
 
 
 @pytest.mark.parametrize("name", ["librechat", "searxng", "crawl4ai"])
-def test_addon_ownership_uses_valid_kubernetes_labels(name):
+def test_component_ownership_uses_valid_kubernetes_labels(name):
     doc = resource("Deployment", name, name, spec={"template": {"spec": {"containers": []}}})
-    marked = mark(doc, "installation", f"addon:{name}")
+    marked = mark(doc, "installation", name)
     for metadata in (marked["metadata"], marked["spec"]["template"]["metadata"]):
         value = metadata["labels"]["enki.stack/component"]
-        assert value == f"addon-{name}"
+        assert value == name
         assert len(value) <= 63
         assert re.fullmatch(r"[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?", value)
 
@@ -203,9 +203,6 @@ def test_real_kustomize_composition(config, platform, mode):
     bundler = next(client for client in dex["staticClients"] if client["id"] == "bundler")
     assert bundler["redirectURIs"] == ["https://bundler.platform.internal/oauth2/callback"]
     assert bundler["secretEnv"] == "BUNDLER_CLIENT_SECRET"
-    activepieces = next(client for client in dex["staticClients"] if client["id"] == "activepieces")
-    assert activepieces["redirectURIs"] == ["https://ap.platform.internal/oauth2/callback"]
-    assert activepieces["secretEnv"] == "ACTIVEPIECES_CLIENT_SECRET"
     assert not any(
         doc["metadata"].get("namespace") == "librechat"
         for docs in deployment.resources.values()

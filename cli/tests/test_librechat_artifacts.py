@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from test_lifecycle import Cluster
 
-from enkictl.addons.librechat import BUNDLER_SECRET, OWNER, LibreChatAddon
+from enkictl.components.librechat import BUNDLER_SECRET, OWNER, LibreChatComponent
 from enkictl.config import StackError, dump, private_write, read_yaml
 from enkictl.lifecycle import Installation
 from enkictl.postrender import mark
@@ -25,7 +25,7 @@ def test_codeapi_api_policy_only_allows_librechat_pods():
         "metadata": {"name": "codeapi-api", "namespace": "librechat"},
         "spec": {"ingress": [{"ports": [{"port": 3112}]}]},
     }
-    rendered = mark(policy, "installation", "addon:librechat")
+    rendered = mark(policy, "installation", "librechat")
     assert rendered["spec"]["ingress"] == [
         {
             "from": [
@@ -46,7 +46,7 @@ def test_codeapi_api_policy_only_allows_librechat_pods():
         "metadata": {"name": "codeapi-api", "namespace": "other"},
         "spec": {"ingress": [{"ports": [{"port": 3112}]}]},
     }
-    mark(unrelated, "installation", "addon:other")
+    mark(unrelated, "installation", "other")
     assert "from" not in unrelated["spec"]["ingress"][0]
 
 
@@ -79,8 +79,8 @@ def test_redis_streams_only_allows_librechat_pods(addon):
 
 @pytest.fixture
 def addon(profile_path, monkeypatch):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    return LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    return LibreChatComponent(profile_path, ROOT)
 
 
 def test_both_bundlers_use_profile_https_origin(addon):
@@ -166,7 +166,7 @@ def test_custom_namespace_and_chat_group_apply_to_all_bundler_resources(addon, p
     profile = read_yaml(profile_path)
     profile["auth"]["chat_group"] = "chat:members"
     private_write(profile_path, dump(profile))
-    addon = LibreChatAddon(profile_path, ROOT, namespace="private-chat")
+    addon = LibreChatComponent(profile_path, ROOT, namespace="private-chat")
     for docs in addon.deployment.resources.values():
         assert all(doc["metadata"]["namespace"] == "private-chat" for doc in docs)
     policy = addon.deployment.resources["bundler-routes"][0]
@@ -252,7 +252,7 @@ def test_bundler_secret_is_prepared_without_leaking_into_chat_env(addon, dex_cre
     assert secret["metadata"]["namespace"] == addon.namespace
     assert secret["data"]["client-secret"] == dex_credentials["BUNDLER_CLIENT_SECRET"]
     assert "BUNDLER_CLIENT_SECRET" not in values
-    assert not addon.config.secrets.addons["librechat"]
+    assert not addon.config.secrets.components["librechat"]
 
 
 def test_missing_bundler_secret_requires_auth_upgrade(addon, dex_credentials):
@@ -308,7 +308,7 @@ def test_bundler_callback_is_required_before_install(addon, monkeypatch):
 @pytest.fixture
 def old_auth(config, tmp_path):
     config.secrets.generated.update(
-        grafana="grafana-key", librechat="chat-key", activepieces="ap-key"
+        grafana="grafana-key", librechat="chat-key"
     )
     deployment = Deployment(config, ROOT, Cluster(), ["auth"])
     deployment.root = tmp_path
@@ -408,7 +408,7 @@ def test_failed_bundler_policy_blocks_helm_upgrade_and_tracks_resources(
     monkeypatch.setattr(addon.installation, "wait_resources", wait)
     with pytest.raises(StackError, match="Bundler policy was rejected"):
         addon.install(values, password)
-    assert addon.installation.state["addons"]["librechat"]["status"] == "failed"
+    assert addon.installation.state["components"]["librechat"]["status"] == "failed"
     bundled = [
         record
         for record in addon.installation.state["resources"]

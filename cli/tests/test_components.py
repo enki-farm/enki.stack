@@ -373,7 +373,6 @@ def test_auth_without_consumer_groups_or_hub_assets(profile_path, tmp_path):
     assert set(config.secrets.generated) == {
         "grafana",
         "librechat",
-        "activepieces",
         "bundler",
         "zot",
     }
@@ -526,7 +525,7 @@ def test_gpu_init_collects_no_auth_tls_or_domain(tmp_path):
     result = CliRunner().invoke(
         app,
         ["init", "--component", "gpu-operator", "-p", str(path)],
-        input="dgx-spark\nnever-contact\noperator\ngpu-operator\nnone\nsave\n",
+        input="dgx-spark\nnever-contact\noperator\ngpu-operator\nsave\n",
     )
     assert result.exit_code == 0, result.output
     config = Configuration(path, targets=["gpu-operator"])
@@ -582,8 +581,8 @@ def test_component_install_command_persists_inventory(config, tmp_path, monkeypa
     installation = managed(config, tmp_path, ["auth"])
     deployment = installation.deployment
     deployment.releases = []
-    installation.state["desired"] = {"components": [], "addons": []}
-    installation.state["addons"]["librechat"] = {"status": "installed"}
+    installation.state["desired"] = {"components": []}
+    installation.state["components"]["librechat"] = {"status": "installed"}
     installation.save()
     before = installation.path.read_text()
     monkeypatch.setattr(installation, "capture_generated", lambda: None)
@@ -598,16 +597,16 @@ def test_component_install_command_persists_inventory(config, tmp_path, monkeypa
 
     assert result.exit_code == 0, result.output
     saved = read_yaml(installation.path)
-    assert saved["addons"] == {"librechat": {"status": "installed"}}
-    assert saved["desired"] == {"components": [], "addons": []}
+    assert saved["components"]["librechat"] == {"status": "installed"}
+    assert saved["desired"] == {"components": []}
     reloaded = main.local_inventory(config.path, None)
     assert reloaded.state == saved
     listed = CliRunner().invoke(app, ["component", "list", "-p", str(config.path)])
     assert listed.exit_code == 0, listed.output
     if dry_run:
         assert installation.path.read_text() == before
-        assert saved["components"] == {}
-        assert "  none" in listed.output
+        assert saved["components"] == {"librechat": {"status": "installed"}}
+        assert "librechat: installed" in listed.output
     else:
         for name in deployment.components:
             assert saved["components"][name]["status"] == "installed"

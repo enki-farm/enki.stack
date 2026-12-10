@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# The crawl4ai-credentials Secret is managed by enkictl addon install crawl4ai.
+# The searxng-credentials Secret is managed by enkictl component install searxng.
 resources:
   - namespace.yaml
   - deployment.yaml
@@ -9,7 +9,7 @@ resources:
   - networkpolicy.yaml
 
 configMapGenerator:
-  - name: crawl4ai-config
-    namespace: crawl4ai
+  - name: searxng-config
+    namespace: searxng
     files:
-      - config.yml=config/config.yml
+      - settings.yml=config/settings.yml

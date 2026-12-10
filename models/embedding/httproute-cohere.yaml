@@ -52,7 +52,7 @@ spec:
           headers:
             - type: Exact
               name: x-embedding-model
-              value: bge-small-en-v1.5
+              value: bge-small-en-v1-5
       backendRefs:
         - name: bge-small-en-v1-5-predictor
           port: 80

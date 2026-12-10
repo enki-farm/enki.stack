@@ -33,7 +33,7 @@ replacing DGX OS's driver. Select `existing` to leave GPU management external.
 
 Full-core installation includes certificates, AI Gateway, Dex, monitoring,
 optional GPU Operator, KServe and [Zot](../k8s/zot/README.md). It does not
-deploy models. Top-level install also installs any optional addons selected
+deploy models. Top-level install also installs any optional components selected
 during init, after their component prerequisites. Do not apply a legacy whole-stack overlay on top:
 it bypasses CLI ownership and may include model resources.
 
@@ -126,7 +126,7 @@ hostnames/storage to your deployment. Model routes and the implemented
 are installed separately from the core CLI with `kubectl apply -k models`
 and the selected model packages. Usage rate-limiting remains manual
 and outside component installation; see
-[the limiter notes](../k8s/addons/ai-gateway-ratelimit/README.md).
+[the limiter notes](../k8s/ai-gateway-ratelimit/README.md).
 
 Pins live in [helm/platform.yaml](../helm/platform.yaml). Bump one upstream chart
 or vendored API at a time and verify CRDs, webhooks and controller readiness on a

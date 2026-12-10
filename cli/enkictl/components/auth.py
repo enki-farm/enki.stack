@@ -31,7 +31,6 @@ def compose(d: Deployment) -> None:
             ("grafana", "grafana", "/login/generic_oauth"),
             ("librechat", "chat", "/oauth/openid/callback"),
             ("bundler", "bundler", "/oauth2/callback"),
-            ("activepieces", "ap", "/oauth2/callback"),
             ("zot", "zot-ui", "/zot/auth/callback/oidc"),
         )
     ]
@@ -61,7 +60,6 @@ def credentials(d: Deployment) -> list[Secret]:
                 "GRAFANA_CLIENT_SECRET": generated["grafana"],
                 "LIBRECHAT_CLIENT_SECRET": generated["librechat"],
                 "BUNDLER_CLIENT_SECRET": generated["bundler"],
-                "ACTIVEPIECES_CLIENT_SECRET": generated["activepieces"],
                 "ZOT_CLIENT_SECRET": generated["zot"],
             },
         )
@@ -76,8 +74,8 @@ COMPONENT = Component(
     compose,
     ("k8s/dex",),
     storage=True,
-    generated_credentials=("grafana", "librechat", "activepieces", "bundler", "zot"),
-    required_credentials=("grafana", "librechat", "activepieces", "bundler", "zot"),
+    generated_credentials=("grafana", "librechat", "bundler", "zot"),
+    required_credentials=("grafana", "librechat", "bundler", "zot"),
     secret_names=(("dex", "dex-secrets"),),
     credentials=credentials,
 )

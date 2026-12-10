@@ -59,7 +59,6 @@ class Installation:
                 "profile": str(self.config.path),
                 "status": "new",
                 "components": {},
-                "addons": {},
                 "desired": {},
                 "credentials": {},
             }
@@ -70,6 +69,21 @@ class Installation:
                 "Unsupported inventory schema; back up inventory.yaml and use the CLI version "
                 "that created it."
             )
+        self.state.setdefault("components", {})
+        legacy_components = self.state.pop("addons", {})
+        if not isinstance(legacy_components, dict):
+            raise StackError(f"Invalid component inventory in {source}")
+        overlap = set(legacy_components) & set(self.state["components"])
+        if any(
+            legacy_components[name] != self.state["components"][name] for name in overlap
+        ):
+            raise StackError(f"Conflicting component inventory in {source}")
+        self.state["components"] = {**legacy_components, **self.state["components"]}
+        for collection in ("resources", "releases"):
+            for record in self.state.get(collection, []):
+                owner = record.get("component")
+                if isinstance(owner, str) and owner.startswith("addon:"):
+                    record["component"] = owner.removeprefix("addon:")
         desired = self.state.get("desired", {})
         if not isinstance(desired, dict) or any(
             key in desired
@@ -80,7 +94,11 @@ class Installation:
             for key in ("components", "addons")
         ):
             raise StackError(f"Invalid desired selection in {source}")
-        self.state.setdefault("addons", {})
+        if "addons" in desired:
+            desired = dict(desired)
+            desired["components"] = list(
+                dict.fromkeys([*desired.get("components", []), *desired.pop("addons")])
+            )
         self.state["desired"] = desired
         self.runner.installation = self.state["id"]
         self.versions: set[str] | None = None
@@ -109,7 +127,7 @@ class Installation:
         active = [
             name
             for name, state in self.state["components"].items()
-            if state["status"] not in {"uninstalled", "purged"}
+            if name in REGISTRY and state["status"] not in {"uninstalled", "purged"}
         ]
         known = set(self.state["components"]) & set(REGISTRY)
         known.update(r["component"] for r in self.state["resources"] if r["component"] in REGISTRY)
@@ -239,7 +257,11 @@ class Installation:
             )
             same_generated_component = bool(
                 record.get("phase") == "generated"
-                and labels.get(COMPONENT_LABEL) == component_label(record["component"])
+                and labels.get(COMPONENT_LABEL)
+                in {
+                    component_label(record["component"]),
+                    "addon-" + component_label(record["component"]),
+                }
             )
             if not (same_helm_release or same_generated_component):
                 raise StackError(f"Resource was replaced: {doc['kind']}/{doc['name']}")
@@ -634,28 +656,6 @@ class Installation:
                                 f"Restore missing Dex {title} client credential; refusing rotation"
                             )
                     generated[client] = secrets.token_hex(32)
-        # Recover a missing local Activepieces key from Dex, including tracked credentials.
-        if "auth" in self.deployment.acting and not generated.get("activepieces"):
-            existing = self.runner.get("secret", "dex-secrets", "dex")
-            stored = (
-                existing.get("data", {}).get("ACTIVEPIECES_CLIENT_SECRET") if existing else None
-            )
-            if stored:
-                try:
-                    generated["activepieces"] = base64.b64decode(stored, validate=True).decode()
-                except (ValueError, UnicodeDecodeError):
-                    raise StackError(
-                        "Dex Activepieces client credential has invalid encoding"
-                    ) from None
-            else:
-                config = self.runner.get("configmap", "dex-config", "dex")
-                if config:
-                    clients = documents(config["data"]["config.yaml"])[0].get("staticClients", [])
-                    if any(client.get("id") == "activepieces" for client in clients):
-                        raise StackError(
-                            "Restore missing Dex Activepieces client credential; refusing rotation"
-                        )
-                generated["activepieces"] = secrets.token_hex(32)
         if (
             "zot" in self.deployment.acting
             and not generated.get("zot-session")
@@ -905,10 +905,10 @@ class Installation:
             if doc["metadata"]["uid"] not in owners
             and doc["metadata"].get("labels", {}).get(LABEL) == self.state["id"]
         ]
-        component_owners = {
-            component_label(name): name
-            for name in [*REGISTRY, *(f"addon:{name}" for name in self.state["addons"])]
-        }
+        component_owners = {component_label(name): name for name in self.state["components"]}
+        component_owners.update(
+            {f"addon-{name}": name for name in self.state["components"]}
+        )
         for doc in owned:
             owner = component_owners.get(doc["metadata"].get("labels", {}).get(COMPONENT_LABEL))
             if owner is None:
@@ -949,12 +949,12 @@ class Installation:
                 if ref["uid"] in owners
             ):
                 raise StackError("Conflicting generated resource component ownership")
-            active_addons = {
-                f"addon:{name}"
-                for name, state in self.state["addons"].items()
+            active_components = {
+                name
+                for name, state in self.state["components"].items()
                 if state.get("status") in {"installing", "installed", "uninstalling"}
             }
-            if component not in self.deployment.acting and component not in active_addons:
+            if component not in self.deployment.acting and component not in active_components:
                 continue
             key = identity(doc)
             other = doc["metadata"].get("labels", {}).get(LABEL)
@@ -1213,35 +1213,34 @@ class Installation:
         active = any(
             state["status"] not in {"uninstalled", "purged"}
             for state in self.state["components"].values()
-        ) or any(
-            state.get("status") not in {"uninstalled", "purged"}
-            for state in self.state["addons"].values()
         )
         self.state["status"] = "installed" if active else ("purged" if purge else "uninstalled")
         self.save()
         return warnings
 
-    def uninstall_addon(self, name: str, purge: bool = False) -> list[str]:
-        from enkictl.addons import REGISTRY as ADDONS
+    def uninstall_component(self, name: str, purge: bool = False) -> list[str]:
+        from enkictl.components.apps import REGISTRY as OPTIONAL_COMPONENTS
 
-        for dependent, spec in ADDONS.items():
-            if name in getattr(spec, "addon_dependencies", ()) and self.state["addons"].get(
-                dependent, {}
-            ).get("status") not in {None, "uninstalled", "purged"}:
+        for dependent, spec in OPTIONAL_COMPONENTS.items():
+            if name in spec.dependencies and self.state["components"].get(dependent, {}).get(
+                "status"
+            ) not in {None, "uninstalled", "purged"}:
                 raise StackError(
-                    f"Cannot remove dependency of addon {dependent}; uninstall {dependent} first"
+                    f"Cannot remove dependency of {dependent}; uninstall {dependent} first"
                 )
-        owner = f"addon:{name}"
-        addon_state = self.state["addons"].get(name)
-        if not self.exists or not addon_state:
+        owner = name
+        component_state = self.state["components"].get(name)
+        if not self.exists or not component_state:
             raise StackError(
-                f"No recorded installation for addon {name}; refusing untracked deletion"
+                f"No recorded installation for component {name}; refusing untracked deletion"
             )
+        if name in REGISTRY:
+            raise StackError(f"Component {name} uses the platform lifecycle")
         self.bind()
-        if addon_state.get("status") in {"uninstalled", "purged"}:
+        if component_state.get("status") in {"uninstalled", "purged"}:
             if not purge:
-                raise StackError(f"Addon {name} is already uninstalled")
-        addon_state["status"] = "uninstalling"
+                raise StackError(f"Component {name} is already uninstalled")
+        component_state["status"] = "uninstalling"
         self.component = owner
         self.save()
         try:
@@ -1331,35 +1330,32 @@ class Installation:
                     if record["kind"] in {"Secret", "PersistentVolumeClaim"}:
                         self.delete(record)
 
-            addon_state["status"] = "purged" if purge else "uninstalled"
+            component_state["status"] = "purged" if purge else "uninstalled"
             active = any(
                 state.get("status") not in {"uninstalled", "purged"}
                 for state in self.state["components"].values()
-            ) or any(
-                state.get("status") not in {"uninstalled", "purged"}
-                for state in self.state["addons"].values()
             )
             self.state["status"] = "installed" if active else ("purged" if purge else "uninstalled")
             self.component = None
             self.save()
             return []
         except StackError:
-            addon_state["status"] = "failed"
+            component_state["status"] = "failed"
             self.component = None
             self.save()
             raise
 
-    def addon_removal_preview(
+    def component_removal_preview(
         self, name: str, purge: bool = False
     ) -> list[tuple[str, str, str, str]]:
-        owner = f"addon:{name}"
-        addon_state = self.state["addons"].get(name)
-        if not self.exists or not addon_state:
+        owner = name
+        component_state = self.state["components"].get(name)
+        if not self.exists or not component_state:
             raise StackError(
-                f"No recorded installation for addon {name}; refusing untracked deletion"
+                f"No recorded installation for component {name}; refusing untracked deletion"
             )
-        if addon_state.get("status") in {"uninstalled", "purged"} and not purge:
-            raise StackError(f"Addon {name} is already uninstalled")
+        if component_state.get("status") in {"uninstalled", "purged"} and not purge:
+            raise StackError(f"Component {name} is already uninstalled")
         self.bind()
         records = [r for r in self.state["resources"] if r["component"] == owner]
         releases = [r for r in self.state["releases"] if r["component"] == owner]

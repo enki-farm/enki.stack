@@ -23,7 +23,7 @@ from enkictl.render import GW_NS, TLS_NAME, Deployment, Release, documents, reso
 from enkictl.tools import Runner
 
 NAME = "librechat"
-OWNER = f"addon:{NAME}"
+OWNER = NAME
 NAMESPACE = "librechat"
 RELEASE = "librechat"
 CHART = "oci://ghcr.io/librechat-ai/librechat-chart/librechat"
@@ -147,16 +147,16 @@ def _decode_secret(secret: dict | None) -> dict[str, str]:
     if not secret:
         return {}
     if not isinstance(secret, dict):
-        raise StackError("Existing addon Secret contains invalid encoded data")
+        raise StackError("Existing component Secret contains invalid encoded data")
     data = secret.get("data", {})
     if not isinstance(data, dict) or any(
         not isinstance(key, str) or not isinstance(value, str) for key, value in data.items()
     ):
-        raise StackError("Existing addon Secret contains invalid encoded data")
+        raise StackError("Existing component Secret contains invalid encoded data")
     try:
         return {key: base64.b64decode(value, validate=True).decode() for key, value in data.items()}
     except (ValueError, UnicodeDecodeError):
-        raise StackError("Existing addon Secret contains invalid encoded data") from None
+        raise StackError("Existing component Secret contains invalid encoded data") from None
 
 
 def _replace_domain(value: object, domain: str) -> object:
@@ -187,9 +187,8 @@ def _validate_archive(path: Path) -> None:
         raise StackError("Uploads archive is not a readable tar archive") from None
 
 
-class LibreChatAddon:
-    dependencies = ("ai-gateway", "kserve", "auth")
-    addon_dependencies = ("searxng", "crawl4ai")
+class LibreChatComponent:
+    dependencies = ("ai-gateway", "kserve", "auth", "searxng", "crawl4ai")
 
     def __init__(
         self,
@@ -202,7 +201,7 @@ class LibreChatAddon:
         with_code_interpreter: bool = False,
     ):
         if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", namespace) or len(namespace) > 63:
-            raise StackError("Invalid addon namespace")
+            raise StackError("Invalid component namespace")
         if not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]*", chart_version):
             raise StackError("Invalid LibreChat chart version")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:@_-]+", rag_image):
@@ -211,9 +210,9 @@ class LibreChatAddon:
         self.config = Configuration(profile, load_connector=False, targets=[])
         self.config.validate()
         if self.config.profile.platform != "dgx-spark":
-            raise StackError("LibreChat addon currently supports only dgx-spark")
+            raise StackError("LibreChat component currently supports only dgx-spark")
         if not self.config.profile.domain or not self.config.profile.tls:
-            raise StackError("LibreChat addon requires profile domain and tls configuration")
+            raise StackError("LibreChat component requires profile domain and tls configuration")
         auth = self.config.profile.auth
         if not auth or not (auth.chat_group or auth.access_group):
             raise StackError(
@@ -231,7 +230,7 @@ class LibreChatAddon:
         self.chart_version = chart_version
         self.rag_image = rag_image
         self.with_code_interpreter = with_code_interpreter or self.installation.state[
-            "addons"
+            "components"
         ].get(NAME, {}).get("code_interpreter", False)
         self.external_credentials: set[str] = set()
         self._configure()
@@ -239,10 +238,10 @@ class LibreChatAddon:
     def _configure(self) -> None:
         p = self.config.profile
         assert p.domain and p.tls
-        rendered_rag = self.runner.render(self.root / "k8s/addons/librechat/rag")
+        rendered_rag = self.runner.render(self.root / "k8s/librechat/rag")
         self.deployment.resources["content"] = documents(rendered_rag)
         redis_streams = documents(
-            (self.root / "k8s/addons/librechat/redis-streams.yaml").read_text()
+            (self.root / "k8s/librechat/redis-streams.yaml").read_text()
         )
         for doc in redis_streams:
             doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
@@ -254,7 +253,7 @@ class LibreChatAddon:
             doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
             if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "librechat-rag-api":
                 doc["spec"]["template"]["spec"]["containers"][0]["image"] = self.rag_image
-        bundler = documents((self.root / "k8s/addons/librechat/bundler.yaml").read_text())
+        bundler = documents((self.root / "k8s/librechat/bundler.yaml").read_text())
         config = next(doc for doc in bundler if doc["kind"] == "ConfigMap")
         workload = next(doc for doc in bundler if doc["kind"] == "Deployment")
         workload["spec"]["template"]["metadata"]["annotations"] = {
@@ -263,7 +262,7 @@ class LibreChatAddon:
             ).hexdigest()
         }
         bundler_routes = documents(
-            (self.root / "k8s/addons/librechat/bundler-route.yaml")
+            (self.root / "k8s/librechat/bundler-route.yaml")
             .read_text()
             .replace("zer0.garden", p.domain)
         )
@@ -301,12 +300,12 @@ class LibreChatAddon:
             doc["metadata"]["namespace"] = self.namespace
         self.deployment.resources["content"].extend(bundler)
         self.deployment.resources["bundler-routes"] = bundler_routes
-        route = documents((self.root / "k8s/addons/librechat/httproute.yaml").read_text())
+        route = documents((self.root / "k8s/librechat/httproute.yaml").read_text())
         route[0]["spec"]["hostnames"] = [f"chat.{p.domain}"]
         route[0]["metadata"]["namespace"] = self.namespace
         self.deployment.resources["content"].extend(route)
 
-        values = yaml.safe_load((self.root / "k8s/addons/librechat/values.yaml").read_text())
+        values = yaml.safe_load((self.root / "k8s/librechat/values.yaml").read_text())
         values = _replace_domain(values, p.domain)
         values["global"]["librechat"]["existingSecretName"] = CHAT_SECRET
         values["librechat"]["existingSecretName"] = CHAT_SECRET
@@ -360,7 +359,7 @@ class LibreChatAddon:
                 }
             )
             codeapi_values = yaml.safe_load(
-                (self.root / "k8s/addons/librechat/codeapi-values.yaml").read_text()
+                (self.root / "k8s/librechat/codeapi-values.yaml").read_text()
             )
             storage_class = p.storage_class
             codeapi_values["global"]["storageClass"] = storage_class
@@ -371,7 +370,7 @@ class LibreChatAddon:
             codeapi_values["minio"]["persistence"]["storageClass"] = storage_class
             self.deployment.overrides[CODEAPI_RELEASE] = codeapi_values
             seccomp_check = documents(
-                (self.root / "k8s/addons/librechat/codeapi-seccomp-check.yaml").read_text()
+                (self.root / "k8s/librechat/codeapi-seccomp-check.yaml").read_text()
             )
             for doc in seccomp_check:
                 doc["metadata"]["namespace"] = self.namespace
@@ -395,7 +394,7 @@ class LibreChatAddon:
             namespace=self.namespace,
             chart=CHART,
             version=self.chart_version,
-            phase="addon",
+            phase="component",
             values=[],
             component=OWNER,
         )
@@ -406,7 +405,7 @@ class LibreChatAddon:
                     namespace=self.namespace,
                     chart=CODEAPI_CHART,
                     version=CODEAPI_CHART_VERSION,
-                    phase="addon",
+                    phase="component",
                     values=[],
                     component=OWNER,
                 ),
@@ -432,7 +431,7 @@ class LibreChatAddon:
                 "restore the original Secret"
             )
 
-        local = self.config.secrets.addons.setdefault(NAME, {})
+        local = self.config.secrets.components.setdefault(NAME, {})
         self.external_credentials.clear()
         dex_values = _decode_secret(self.runner.get("secret", "dex-secrets", "dex"))
         client_secret = dex_values.get("LIBRECHAT_CLIENT_SECRET")
@@ -741,7 +740,7 @@ class LibreChatAddon:
                     key: base64.b64encode(value.encode()).decode() for key, value in values.items()
                 },
             ),
-            "addon",
+            "component",
         )
 
     def _restore_uploads(self) -> None:
@@ -771,7 +770,7 @@ class LibreChatAddon:
                 ],
             },
         )
-        self.installation.apply(pod, "addon")
+        self.installation.apply(pod, "component")
         try:
             self.runner.kubectl(
                 "wait",
@@ -852,7 +851,7 @@ class LibreChatAddon:
         return values, db_password, warnings
 
     def install(self, values: dict[str, str], db_password: str) -> None:
-        local = self.config.secrets.addons.setdefault(NAME, {})
+        local = self.config.secrets.components.setdefault(NAME, {})
         local.update(
             {
                 key: value
@@ -863,7 +862,7 @@ class LibreChatAddon:
         )
         local["RAG_POSTGRES_PASSWORD"] = db_password
         self.config.save_secrets()
-        state = self.installation.state["addons"].setdefault(NAME, {})
+        state = self.installation.state["components"].setdefault(NAME, {})
         state["status"] = "installing"
         state["code_interpreter"] = self.with_code_interpreter
         self.installation.save()
@@ -892,10 +891,10 @@ class LibreChatAddon:
             if not credentials:
                 raise StackError("Bundler credentials are missing; run LibreChat preflight first")
             for doc in credentials:
-                self.installation.apply(doc, "addon")
+                self.installation.apply(doc, "component")
             route = self.deployment.resources["content"][-1]
             for doc in self.deployment.resources["content"][:-1]:
-                self.installation.apply(doc, "addon")
+                self.installation.apply(doc, "component")
             workloads = [
                 doc
                 for doc in self.deployment.resources["content"]
@@ -941,12 +940,12 @@ class LibreChatAddon:
             self._ensure_recreate_strategy()
             bundler_routes = self.deployment.resources["bundler-routes"]
             for doc in bundler_routes:
-                self.installation.apply(doc, "addon")
+                self.installation.apply(doc, "component")
             self.installation.wait_resources(bundler_routes)
             for release in self.deployment.releases:
                 self.installation.helm_install(release)
             self.installation.component = OWNER
-            self.installation.apply(route, "addon")
+            self.installation.apply(route, "component")
             self.installation.wait_resources([route])
             state["status"] = "installed"
             self.installation.state["status"] = "installed"
@@ -958,6 +957,6 @@ class LibreChatAddon:
             self.installation.component = None
             self.installation.save()
             raise StackError(
-                f"LibreChat addon install failed; partial inventory retained at "
+                f"LibreChat component install failed; partial inventory retained at "
                 f"{self.installation.path}. Correct the cause and rerun: {exc}"
             ) from None

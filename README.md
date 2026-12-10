@@ -24,8 +24,7 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 - **Authentication & Identity** — Dex OIDC issuer with group-based access control, per-app OIDC overrides, and HTTPS-only ingress
 - **Observability** — Prometheus, Grafana, Tempo (OTLP tracing), DCGM exporter, and dedicated GenAI conversation dashboards
 - **GPU Management** — NVIDIA GPU Operator managing toolkit, device plugin, and DCGM exporter on DGX OS
-- **Chat & RAG** — Optional LibreChat addon with Crawl4AI integration and CPU-only embeddings
-- **Activepieces** — Optional [Helm-managed automation addon](docs/cli.md#addons-activepieces) with PostgreSQL and Redis
+- **Chat & RAG** — Optional LibreChat component with Crawl4AI integration and CPU-only embeddings
 - **Security** — Nemo Guardrails, usage-based rate limiting, network policies, and authenticated OCI storage
 - **Multi-platform Deployment** — Single-command deployment for DGX Spark (k3s) and AKS profiles with platform-specific overlays
 
@@ -37,7 +36,7 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 - Monitoring (Prometheus + Grafana, node-exporter, kube-state-metrics, DCGM): `enkictl component install monitoring` + `k8s/monitoring`
 - Core Dex identity foundation in [k8s/dex](k8s/dex), with native app OIDC overrides: [authentication setup](docs/authentication.md). Model machine-to-machine authentication uses [Gateway API keys](docs/authentication.md#machine-access-gateway-api-keys); Dex model-token compatibility remains a separate gate.
 - Gateway HTTPS is the only supported ingress path. Configure a TLS Secret for the shared Gateway; for public `your.domain` hosts, use [Cloudflare/Azure DNS-01 certificates](k8s/certificates/README.md).
-- Addons enabled by default: Envoy AI Gateway routing
+- AI Gateway routing enabled by default
 - Authenticated Zot OCI storage and KServe integration: [Zot setup](k8s/zot/README.md).
 - AKS stack profile: `k8s/overlays/aks`
 
@@ -74,11 +73,11 @@ enkictl install --profile profiles/spark/profile.yaml --dry-run
 enkictl install --profile profiles/spark/profile.yaml
 ```
 
-The recommended setup is to install all components supported by your platform;
-the init wizard selects them all by default. Addons remain opt-in. Top-level
-`install` installs the profile's saved component selection followed by its
-selected addons. Top-level `uninstall` removes all recorded addons and components
-for that profile, preserving data unless `--purge` is requested.
+The recommended setup is to install all platform components supported by your
+platform; the init wizard selects them all by default. Applications remain
+opt-in. Top-level `install` installs the profile's saved component selection
+and dependencies. Top-level `uninstall` removes all recorded components for
+that profile, preserving data unless `--purge` is requested.
 
 See the [CLI guide](docs/cli.md) for profiles, local secrets, certificate solvers,
 preflight, safe uninstall/purge and AKS. Models are installed separately; optional
@@ -133,7 +132,7 @@ enkictl component install ai-gateway -p profiles/spark/profile.yaml
 The component pins AgentRouter v1.2.0, Envoy Gateway v1.9.2 and the
 security-patched Envoy Proxy v1.39.3. It updates Gateway API v1.6.1 experimental
 CRDs and Envoy extension CRDs before upgrading controllers. For an opt-in
-usage-limit assets, see [the limiter notes](k8s/addons/ai-gateway-ratelimit/README.md).
+usage-limit assets, see [the limiter notes](k8s/ai-gateway-ratelimit/README.md).
 Rate-limiting is not configured by the core component installer.
 
 ### Install KServe
@@ -155,8 +154,8 @@ enkictl component install monitoring -p profiles/spark/profile.yaml
 
 Dex is a dependency installed after Envoy Gateway and before monitoring.
 Its component provisions configuration and Secrets, so do not apply
-[k8s/dex](k8s/dex) alone. LibreChat remains a separate optional addon, managed
-with `enkictl addon install librechat`. It uses Dex-only SSO with
+[k8s/dex](k8s/dex) alone. LibreChat remains a separate optional component, managed
+with `enkictl component install librechat`. It uses Dex-only SSO with
 `auth.chat_group` (defaulting to `auth.access_group`). Reconcile the `auth` component
 before upgrading older CLI installations to register the LibreChat client.
 

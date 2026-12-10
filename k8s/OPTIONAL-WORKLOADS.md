@@ -1,15 +1,13 @@
-# Add-ons
+# Optional Components
 
-This directory contains optional add-ons. Most can be applied independently
-with `kubectl apply -k`; LibreChat, SearXNG, Crawl4AI and Activepieces are managed
-by `enkictl addon`. Activepieces uses the pinned official chart and upstream values
-in [helm/activepieces](../../helm/activepieces); see
-[CLI usage](../../docs/cli.md#addons-activepieces).
+This directory contains optional workloads. Most can be applied independently
+with `kubectl apply -k`; LibreChat, SearXNG and Crawl4AI are managed by
+`enkictl component`.
 
 ## Optional public access
 
 Cloudflared is managed separately in
-[enki.infra](../../enki.infra/docs/cloudflared.md), not installed by the stack.
+[enki.infra](../enki.infra/docs/cloudflared.md), not installed by the stack.
 Replace this staging link with the final infrastructure repository URL after
 extraction. The following is optional integration guidance for an existing tunnel.
 
@@ -58,8 +56,8 @@ The tunnel pod must resolve the `envoy-gateway-system.svc` cluster domain and
 reach the Envoy Service on port 443.
 
 For Let's Encrypt certificates with Cloudflare-managed DNS, follow
-[the certificate guide](../certificates/README.md#cloudflare-dns). For Azure
-DNS-managed zones, use [the Azure DNS guide](../certificates/README.md#azure-dns).
+[the certificate guide](certificates/README.md#cloudflare-dns). For Azure
+DNS-managed zones, use [the Azure DNS guide](certificates/README.md#azure-dns).
 
 Verify the tunnel and routes:
 
@@ -80,13 +78,13 @@ scoped to `chat.zer0.garden`; both must retain their original Host header.
 ## 2) ComfyUI
 
 Purpose: run ComfyUI on one GPU using `ghcr.io/enki-farm/comfyui` (built from
-[docker/comfyui](../../docker/comfyui/Dockerfile)). Models, inputs, outputs and
+[docker/comfyui](../docker/comfyui/Dockerfile)). Models, inputs, outputs and
 custom nodes persist on the `comfyui-data` PVC mounted at `/data`.
 
 ### Install
 
 ```bash
-kubectl apply -k k8s/addons/comfyui
+kubectl apply -k k8s/comfyui
 kubectl -n comfyui port-forward svc/comfyui 8188:80
 ```
 
@@ -99,13 +97,13 @@ Purpose: run LibreChat via the official Helm chart
 Gateway (`https://ai.zer0.garden/v1`, model `default`) as its only LLM endpoint.
 The default OpenAI endpoint is disabled (`ENDPOINTS=custom,agents`).
 
-[k8s/addons/librechat/values.yaml](librechat/values.yaml) is a copy of the
+[k8s/librechat/values.yaml](librechat/values.yaml) is a copy of the
 chart's upstream `values.yaml` with the enki changes applied.
 
 ### Required setup
 
 The CLI uses the profile domain and profile-relative `secrets.yaml`. Put
-supplied credentials under `addons.librechat`; omitted generated values are
+supplied credentials under `components.librechat`; omitted generated values are
 created once and saved with restricted permissions. The Crawl4AI token and
 Firecrawl shim key are read from the existing `crawl4ai-credentials` Secret
 when not supplied.
@@ -113,9 +111,9 @@ when not supplied.
 ### Install
 
 ```bash
-enkictl addon install librechat -p profiles/customer/profile.yaml --dry-run
-enkictl addon install librechat -p profiles/customer/profile.yaml
-enkictl addon install librechat -p profiles/customer/profile.yaml \
+enkictl component install librechat -p profiles/customer/profile.yaml --dry-run
+enkictl component install librechat -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml \
   --with-code-interpreter --dry-run
 ```
 
@@ -125,14 +123,14 @@ embedding model. It installs SearXNG and Crawl4AI first if not already recorded
 as installed in the profile. It manages the LibreChat
 chart, RAG/PostgreSQL resources, upload PVC and HTTPRoute together, and refuses
 to adopt resources or releases not already owned in its profile inventory. The
-initial addon configuration targets `dgx-spark` only.
+initial component configuration targets `dgx-spark` only.
 Login uses Dex with the profile's `auth.chat_group` (or `auth.access_group` fallback).
 Local login and registration are disabled. Reconcile the `auth` component first
 when upgrading a CLI deployment that predates the LibreChat Dex client.
 
 RAG installs by default as a separate API Deployment and persistent
 PostgreSQL/pgvector StatefulSet. First install the CPU-only
-[BGE embedding model](../../models/bge-embeddings/README.md). The API uses the
+[BGE embedding model](../models/embedding/README.md). The API uses the
 unmodified upstream lite image. Existing uploads need a backup/migration before
 the new upload PVC is mounted. Use `--uploads-archive <tar>` for an inspected
 and path-validated backup archive. See the [LibreChat RAG guide](librechat/README.md)
@@ -180,7 +178,7 @@ predictor. Its input regex rail rejects the case-insensitive whole word
 
 Purpose: internal web crawler ([Crawl4AI](https://docs.crawl4ai.com/core/self-hosting/)
 `unclecode/crawl4ai:0.9.2`) plus a Firecrawl-compatible `/v1|v2/scrape` shim
-sidecar ([docker/firecrawl-shim](../../docker/firecrawl-shim/app.py)) so LibreChat
+sidecar ([docker/firecrawl-shim](../docker/firecrawl-shim/app.py)) so LibreChat
 web search can use it as its Firecrawl scraper. Not exposed publicly:
 
 | Endpoint | Purpose |
@@ -195,7 +193,7 @@ concurrent pages at 8. Crawl4AI's own SSRF guard blocks private and cluster
 addresses; the NetworkPolicy additionally limits egress to the public internet
 and ingress to the `librechat` namespace (only if the CNI enforces policies).
 LibreChat also connects to Crawl4AI's built-in SSE MCP endpoint at
-`/mcp/sse`; the LibreChat addon reads the existing `CRAWL4AI_API_TOKEN` and
+`/mcp/sse`; the LibreChat component reads the existing `CRAWL4AI_API_TOKEN` and
 copies it into LibreChat's Secret. In an Agent, add the `crawl4ai` MCP server
 and enable its `md` tool to fetch a user-provided public URL directly. Keep
 other Crawl4AI MCP tools disabled unless the Agent needs them.
@@ -210,12 +208,12 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 ### Install
 
 ```bash
-enkictl addon install crawl4ai -p profiles/customer/profile.yaml --dry-run
-enkictl addon install crawl4ai -p profiles/customer/profile.yaml
+enkictl component install crawl4ai -p profiles/customer/profile.yaml --dry-run
+enkictl component install crawl4ai -p profiles/customer/profile.yaml
 ```
 
 The CLI uses the profile domain for the gateway URL and stores credentials
-under `addons.crawl4ai` in the profile's private `secrets.yaml`:
+under `components.crawl4ai` in the profile's private `secrets.yaml`:
 `CRAWL4AI_API_TOKEN`, `FIRECRAWL_SHIM_API_KEY`, and `OPENAI_API_KEY`.
 It reuses live credentials or generates missing values; it refuses silent
 rotation of existing credentials. Install `ai-gateway` in the same profile first.
@@ -244,13 +242,14 @@ instance is only reachable in-cluster at
 ### Install
 
 ```bash
-enkictl addon install searxng -p profiles/customer/profile.yaml
+enkictl component install searxng -p profiles/customer/profile.yaml
 kubectl -n searxng port-forward svc/searxng 8080:8080   # Bruno: SearXNG - Search JSON
 ```
 
-The CLI reuses or generates `addons.searxng.SEARXNG_SECRET` in the profile's
-private `secrets.yaml` and waits for deployment readiness. Both internal addons
-support `enkictl addon uninstall <name>`; credentials are retained unless purged.
+The CLI reuses or generates `components.searxng.SEARXNG_SECRET` in the profile's
+private `secrets.yaml` and waits for deployment readiness. Both internal
+components support `enkictl component uninstall <name>`; credentials are
+retained unless purged.
 Uninstall LibreChat before removing its dependencies.
 
 ---
@@ -259,10 +258,9 @@ Uninstall LibreChat before removing its dependencies.
 
 ```bash
 kubectl apply -k models/default
-enkictl addon install searxng -p profiles/customer/profile.yaml
-enkictl addon install crawl4ai -p profiles/customer/profile.yaml
-enkictl addon install librechat -p profiles/customer/profile.yaml
-enkictl addon install activepieces -p profiles/customer/profile.yaml
+enkictl component install searxng -p profiles/customer/profile.yaml
+enkictl component install crawl4ai -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml
 ```
 
 ## End-to-end apply order
@@ -273,11 +271,11 @@ After installing the Envoy Gateway and AI Gateway controllers:
 kubectl apply -k models/default
 ```
 
-Install LibreChat through `enkictl addon install librechat` after `ai-gateway`,
+Install LibreChat through `enkictl component install librechat` after `ai-gateway`,
 `kserve`, `auth` and the BGE embedding model are ready. SearXNG and Crawl4AI are installed
 automatically before LibreChat if needed.
 
 If using an externally managed tunnel, configure its published hostnames using
 the optional integration steps above. Tunnel installation is not a stack step.
 
-Use the `kubectl apply -k` command from the repository root unless you are working directly inside the addon directory.
+Use the `kubectl apply -k` command from the repository root unless you are working directly inside the workload directory.

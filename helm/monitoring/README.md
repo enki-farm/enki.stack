@@ -48,16 +48,15 @@ retroactively update existing pods.
 The Helm post-renderer supplies small defaults for upstream connectivity-test
 pods that expose no resource values, without replacing explicit test budgets.
 
-Reconcile affected installed components and addons using the normal profile:
+Reconcile affected installed components using the normal profile:
 
 ```bash
 enkictl component install certificates ai-gateway monitoring gpu-operator \
   -p profiles/local/profile.yaml --yes
-enkictl addon install activepieces -p profiles/local/profile.yaml --yes
-enkictl addon install librechat -p profiles/local/profile.yaml --yes
+enkictl component install librechat -p profiles/local/profile.yaml --yes
 ```
 
-These operations restart changed workloads. Do not install components/addons
+These operations restart changed workloads. Do not install components
 that are not already wanted on the target cluster. K3s system services and
 externally managed workloads are outside this repository's resource policy;
 include them separately when planning whole-node capacity.

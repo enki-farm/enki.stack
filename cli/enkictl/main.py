@@ -8,9 +8,9 @@ import questionary
 import typer
 from pydantic import ValidationError
 
-from enkictl.addons import REGISTRY as ADDONS
 from enkictl.checks import preflight as check_prerequisites
 from enkictl.components import REGISTRY, defaults, phases, resolve
+from enkictl.components.apps import REGISTRY as OPTIONAL_COMPONENTS
 from enkictl.config import (
     REFERENCE,
     Configuration,
@@ -32,26 +32,30 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     help="Configure and deploy enki.stack with Helm and Kustomize.",
 )
-addon_app = typer.Typer(no_args_is_help=True, help="Install and remove optional addons.")
-app.add_typer(addon_app, name="addon")
-component_app = typer.Typer(no_args_is_help=True, help="List installed components.")
+component_app = typer.Typer(no_args_is_help=True, help="Install, remove and list components.")
 app.add_typer(component_app, name="component")
+COMPONENTS = {**REGISTRY, **OPTIONAL_COMPONENTS}
 DEFAULT = Path("profiles/local/profile.yaml")
 
 
-def addon_order(names: list[str]) -> list[str]:
+def component_order(names: list[str]) -> list[str]:
     ordered: list[str] = []
     visiting: set[str] = set()
 
     def visit(name: str) -> None:
-        if name not in ADDONS:
-            raise StackError(f"Unknown addon: {name}; choose from {', '.join(ADDONS)}")
+        if name not in REGISTRY and name not in OPTIONAL_COMPONENTS:
+            raise StackError(f"Unknown component: {name}; choose from {', '.join(COMPONENTS)}")
         if name in visiting:
-            raise StackError(f"Addon dependency cycle at {name}")
+            raise StackError(f"Component dependency cycle at {name}")
         if name in ordered:
             return
         visiting.add(name)
-        for dependency in getattr(ADDONS[name], "addon_dependencies", ()):
+        dependencies = (
+            REGISTRY[name].dependencies
+            if name in REGISTRY
+            else OPTIONAL_COMPONENTS[name].dependencies
+        )
+        for dependency in dependencies:
             visit(dependency)
         visiting.remove(name)
         ordered.append(name)
@@ -194,8 +198,9 @@ def initialize(
         else defaults(draft.get("gpu", "operator"))
     )
     component_selection_is_explicit = targets is not None or "components" in desired
-    selected_addons = list(desired.get("addons", []))
-    needed = resolve(selected_components)
+    selected_components.extend(desired.get("addons", []))
+    selected_components = list(dict.fromkeys(selected_components))
+    needed = [name for name in component_order(selected_components) if name in REGISTRY]
     section = "all"
     while True:
         if section in {"all", "platform"}:
@@ -223,32 +228,25 @@ def initialize(
             )
             if section == "all" and not component_selection_is_explicit:
                 selected_components = defaults(draft["gpu"])
-                needed = resolve(selected_components)
+                needed = [name for name in component_order(selected_components) if name in REGISTRY]
         if section in {"all", "selection"}:
             try:
                 selected_components = prompt_selection(
-                    "Components to install", list(REGISTRY), selected_components
+                    "Components to install", list(COMPONENTS), selected_components
                 )
                 component_selection_is_explicit = True
-                needed = resolve(selected_components)
-                selected_addons = prompt_selection(
-                    "Addons to install", list(ADDONS), selected_addons
-                )
-                unknown_addons = set(selected_addons) - set(ADDONS)
-                if unknown_addons:
-                    raise StackError(
-                        f"Unknown addon: {', '.join(sorted(unknown_addons))}; "
-                        f"choose from {', '.join(ADDONS)}"
-                    )
-                if {"librechat", "activepieces"}.intersection(selected_addons):
+                ordered = component_order(selected_components)
+                needed = [name for name in ordered if name in REGISTRY]
+                if "librechat" in selected_components:
                     selected_components = list(dict.fromkeys([*selected_components, "auth"]))
-                    needed = resolve(selected_components)
+                    ordered = component_order(selected_components)
+                    needed = [name for name in ordered if name in REGISTRY]
             except StackError as exc:
                 typer.echo(f"Error: {exc}")
                 section = "selection"
                 continue
         if section in {"all", "platform", "selection"} and (
-            selected_addons or any(name != "gpu-operator" for name in needed)
+            any(name != "gpu-operator" for name in selected_components)
         ):
             draft["domain"] = prompt("Base domain", draft.get("domain", ""))
         if section in {"all", "tls"} and "certificates" in needed:
@@ -367,7 +365,7 @@ def initialize(
                 "chat_group": prompt(
                     "LibreChat access group (empty uses access group)", auth.get("chat_group", "")
                 )
-                if "librechat" in selected_addons
+                if "librechat" in selected_components
                 else auth.get("chat_group", ""),
                 "zot_group": prompt(
                     "Zot UI access group (empty uses access group)", auth.get("zot_group", "")
@@ -429,7 +427,6 @@ def initialize(
         installation = Installation(deployment)
         installation.state["desired"] = {
             "components": selected_components,
-            "addons": selected_addons,
         }
         installation.save()
         typer.echo(f"Saved {profile}. Secrets are local plaintext; do not commit secrets.yaml.")
@@ -537,25 +534,55 @@ def install(
     root: Path | None = typer.Option(None, "--stack-root"),
     dry_run: bool = typer.Option(False, help="Validate, preflight and preview without applying."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm installation noninteractively."),
+    namespace: str = typer.Option("", help="LibreChat namespace (default: librechat)."),
+    chart_version: str = typer.Option("2.0.17", help="LibreChat Helm chart version."),
+    rag_image: str = typer.Option("", help="Override the pinned RAG API image."),
+    with_code_interpreter: bool = typer.Option(
+        False,
+        "--with-code-interpreter",
+        help="Install CodeAPI and enable LibreChat code execution (requires built ARM64 images).",
+    ),
+    uploads_archive: Path | None = typer.Option(
+        None, help="Restore an existing uploads backup tar before upgrading."
+    ),
 ) -> None:
-    """Validate, preflight, then apply the core platform directly through Helm/Kustomize."""
+    """Validate, preflight, then install or reconcile selected components."""
     if targets is None:
         desired = local_inventory(profile, root).state.get("desired", {})
         if "components" in desired:
             targets = desired["components"]
             if not targets:
                 raise StackError(
-                    "No components selected in inventory.yaml; choose targets explicitly "
-                    "or revise the init selection."
+                    "No components selected in inventory.yaml; choose targets explicitly or "
+                    "revise the init selection."
                 )
-    deployment, installation = checked(profile, root, targets)
-    preview(deployment)
-    if dry_run:
-        typer.echo("Dry run complete; no cluster changes made.")
-        return
-    if not yes and not typer.confirm("Install this platform on the displayed cluster?"):
-        raise typer.Abort()
-    apply_components(deployment, installation)
+        else:
+            targets = defaults(local_inventory(profile, root).config.profile.gpu)
+    if not targets:
+        raise StackError("No components selected; choose targets explicitly.")
+    if "librechat" not in targets and (
+        namespace
+        or chart_version != "2.0.17"
+        or rag_image
+        or uploads_archive
+        or with_code_interpreter
+    ):
+        raise StackError(
+            "--namespace, --chart-version, --rag-image, --uploads-archive and "
+            "--with-code-interpreter apply only to LibreChat"
+        )
+    run_component_install(
+        targets,
+        profile,
+        root,
+        dry_run,
+        yes,
+        namespace,
+        chart_version,
+        rag_image,
+        uploads_archive,
+        with_code_interpreter,
+    )
 
 
 def apply_components(deployment: Deployment, installation: Installation) -> None:
@@ -571,11 +598,111 @@ def apply_components(deployment: Deployment, installation: Installation) -> None
             f"Install phase {installation.state.get('phase', 'bootstrap')}: {exc}. "
             f"Partial inventory retained at {installation.path}; rerun after correcting the cause"
         ) from None
-    typer.echo(f"Platform installed. Inventory: {installation.path}")
+    typer.echo(f"Components installed. Inventory: {installation.path}")
     if "certificates" in deployment.acting:
         typer.echo(
             "Public certificate: " + str(installation.path.parent / "platform-certificate.crt")
         )
+
+
+def run_component_install(
+    targets: list[str],
+    profile: Path,
+    root: Path | None,
+    dry_run: bool,
+    yes: bool,
+    namespace: str = "",
+    chart_version: str = "2.0.17",
+    rag_image: str = "",
+    uploads_archive: Path | None = None,
+    with_code_interpreter: bool = False,
+) -> None:
+    ordered = component_order(targets)
+    core_targets = [name for name in ordered if name in REGISTRY]
+    optional_targets = [name for name in ordered if name in OPTIONAL_COMPONENTS]
+    inventory = local_inventory(profile, root)
+    typer.echo("Component installation order: " + ", ".join(ordered))
+    prepared = checked(profile, root, core_targets) if core_targets else None
+    if prepared:
+        preview(prepared[0])
+    if not dry_run and not yes and not typer.confirm(
+        "Install the selected components and their dependencies on this cluster?"
+    ):
+        raise typer.Abort()
+    if prepared and not dry_run:
+        apply_components(*prepared)
+    pending: set[str] = set()
+    for name in optional_targets:
+        component_type = OPTIONAL_COMPONENTS[name]
+        component = component_type(
+            profile=profile,
+            root=stack_root(root, []),
+            **(
+                {
+                    "namespace": namespace or "librechat",
+                    "chart_version": chart_version,
+                    **({"rag_image": rag_image} if rag_image else {}),
+                    "uploads_archive": uploads_archive,
+                    "with_code_interpreter": with_code_interpreter,
+                }
+                if name == "librechat"
+                else {}
+            ),
+        )
+        if (
+            name not in targets
+            and component.installation.state["components"].get(name, {}).get("status")
+            == "installed"
+        ):
+            typer.echo(f"Dependency {name} already installed; checking via its dependent.")
+            continue
+        unavailable = {
+            dependency
+            for dependency in component_type.dependencies
+            if dependency in pending
+            or (
+                dependency in core_targets
+                and inventory.state["components"].get(dependency, {}).get("status") != "installed"
+            )
+        }
+        if dry_run and unavailable:
+            component.deployment.render_charts()
+            typer.echo(
+                f"Component {name}: local manifests and charts rendered. Live preflight deferred "
+                f"until dependencies are installed: {', '.join(sorted(unavailable))}. "
+                "Component readiness has NOT been verified."
+            )
+            pending.add(name)
+            continue
+        values, db_password, warnings = component.check(
+            progress=lambda message: typer.echo("  " + message)
+        )
+        typer.echo(
+            f"Target: {component.config.profile.context}; component {name}; "
+            f"namespace {getattr(component, 'namespace', name)}"
+        )
+        typer.echo(
+            f"Rendered {sum(len(docs) for docs in component.deployment.templates.values())} "
+            f"chart resources and "
+            f"{sum(len(docs) for docs in component.deployment.resources.values())} component "
+            "manifests."
+        )
+        if values.get("ENKI_GATEWAY_API_KEY") == "sk-local-vllm":
+            typer.echo(
+                "Warning: using placeholder gateway API key; "
+                "set a real key if authentication is enabled."
+            )
+        if name == "librechat" and not values.get("FIRECRAWL_API_KEY"):
+            typer.echo("Warning: Crawl4AI Firecrawl shim key is missing; web scraping may fail.")
+        for warning in warnings:
+            typer.echo("Warning: " + warning)
+        if dry_run:
+            pending.add(name)
+            continue
+        component.install(values, db_password)
+        typer.echo(f"Component {name} installed. Inventory: {component.installation.path}")
+    if dry_run:
+        typer.echo("Dry run complete; no cluster changes made.")
 
 
 @app.command("install")
@@ -586,72 +713,16 @@ def install_profile(
     dry_run: bool = typer.Option(False, help="Preview the profile without applying."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm installation noninteractively."),
 ) -> None:
-    """Install the profile's selected components, then its selected addons."""
+    """Install the profile's selected components."""
     inventory = local_inventory(profile, root)
     desired = inventory.state["desired"]
     targets = desired.get("components", defaults(inventory.config.profile.gpu))
-    names = desired.get("addons", [])
-    if not targets and not names:
+    if not targets:
         raise StackError("Nothing selected in inventory.yaml; revise the init selection.")
-    available = set(resolve(targets)) | {
-        name
-        for name, state in inventory.state["components"].items()
-        if state.get("status") == "installed"
-    }
-    for name in addon_order(names):
-        if name not in ADDONS:
-            raise StackError(f"Unknown addon: {name}; choose from {', '.join(ADDONS)}")
-        missing = set(ADDONS[name].dependencies) - available
-        if missing:
-            raise StackError(
-                f"Addon {name} requires components: {', '.join(sorted(missing))}; "
-                "select them with init or install them individually first."
-            )
     typer.echo(f"Profile: {profile}")
-    typer.echo("Selected components: " + (", ".join(targets) or "none"))
-    typer.echo("Selected addons: " + (", ".join(names) or "none"))
-    prepared = checked(profile, root, targets) if targets else None
-    if prepared:
-        preview(prepared[0])
-    if (
-        not dry_run
-        and not yes
-        and not typer.confirm("Install the selected components and addons on this cluster?")
-    ):
-        raise typer.Abort()
-    if prepared and not dry_run:
-        apply_components(*prepared)
-    for name in names:
-        pending = [
-            dependency
-            for addon_name in addon_order([name])
-            for dependency in ADDONS[addon_name].dependencies
-            if inventory.state["components"].get(dependency, {}).get("status") != "installed"
-        ]
-        if dry_run and pending:
-            for addon_name in addon_order([name]):
-                addon = ADDONS[addon_name](profile=profile, root=stack_root(root, []))
-                addon.deployment.render_charts()
-            typer.echo(
-                f"Addon {name}: local manifests and charts rendered. Live preflight deferred "
-                f"until components are installed: {', '.join(pending)}. "
-                "Addon readiness has NOT been verified."
-            )
-        else:
-            install_addon(
-                name=name,
-                profile=profile,
-                root=root,
-                namespace="",
-                chart_version="2.0.17",
-                rag_image="",
-                uploads_archive=None,
-                dry_run=dry_run,
-                yes=True,
-            )
-    if dry_run:
-        typer.echo("Profile dry run complete; no cluster changes made.")
-    else:
+    typer.echo("Selected components: " + ", ".join(targets))
+    run_component_install(targets, profile, root, dry_run, yes)
+    if not dry_run:
         typer.echo("Profile installation complete.")
 
 
@@ -669,88 +740,24 @@ def uninstall_profile(
         False, help="Additional noninteractive purge confirmation."
     ),
 ) -> None:
-    """Remove all recorded addons, then components, regardless of current selections."""
+    """Remove all recorded components regardless of the current selection."""
     inventory = local_inventory(profile, root)
     if not inventory.exists:
         raise StackError("No installation inventory; refusing untracked deletion")
     excluded = {"purged"} if purge else {"uninstalled", "purged"}
-    names = [
-        name
-        for name, state in reversed(list(inventory.state["addons"].items()))
-        if state.get("status") not in excluded
-    ]
-    for name in names:
-        if name not in ADDONS:
-            raise StackError(f"Unknown recorded addon: {name}; refusing partial profile removal")
-    names = [name for name in reversed(addon_order(names)) if name in names]
-    known = set(inventory.state["components"])
-    known.update(
-        record["component"]
-        for record in inventory.state["resources"]
-        if record["component"] in REGISTRY
-    )
     targets = [
         name
-        for name in sorted(known)
-        if inventory.state["components"].get(name, {}).get("status") not in excluded
+        for name, state in inventory.state["components"].items()
+        if state.get("status") not in excluded
     ]
-    if not names and not targets:
-        typer.echo("No recorded components or addons require removal.")
+    if not targets:
+        typer.echo("No recorded components require removal.")
         return
-    typer.echo(f"Profile: {profile}; removing recorded addons before components.")
-    for name in names:
-        uninstall_addon(
-            name=name,
-            profile=profile,
-            root=root,
-            purge=purge,
-            dry_run=True,
-            yes=True,
-            confirm_data_loss=True,
-        )
-    if targets:
-        uninstall(
-            targets=targets,
-            profile=profile,
-            root=root,
-            purge=purge,
-            dry_run=True,
-            yes=True,
-            confirm_data_loss=True,
-        )
-    if dry_run:
-        typer.echo("Profile preview only; no changes made.")
-        return
-    if not yes and not typer.confirm("Uninstall all recorded addons and components?"):
-        raise typer.Abort()
-    if purge:
-        typer.echo(
-            "Purge destroys managed credentials and PVCs; backing disk deletion follows "
-            "the StorageClass reclaim policy. Local secrets.yaml is retained."
-        )
-        if not confirm_data_loss and not typer.confirm("Confirm permanent managed data loss?"):
-            raise typer.Abort()
-    for name in names:
-        uninstall_addon(
-            name=name,
-            profile=profile,
-            root=root,
-            purge=purge,
-            dry_run=False,
-            yes=True,
-            confirm_data_loss=True,
-        )
-    if targets:
-        uninstall(
-            targets=targets,
-            profile=profile,
-            root=root,
-            purge=purge,
-            dry_run=False,
-            yes=True,
-            confirm_data_loss=True,
-        )
-    typer.echo("Profile uninstall complete.")
+    run_component_uninstall(
+        targets, profile, root, purge, dry_run, yes, confirm_data_loss
+    )
+    if not dry_run:
+        typer.echo("Profile uninstall complete.")
 
 
 @component_app.command()
@@ -770,27 +777,69 @@ def uninstall(
         False, help="Additional noninteractive purge confirmation."
     ),
 ) -> None:
-    """Remove only tracked owned resources; preserve data and TLS credentials by default."""
-    if targets:
-        resolve(targets)
-    config = Configuration(profile, load_connector=False, targets=targets)
-    deployment = Deployment(config, stack_root(root, []), Runner(config.profile.context), targets)
+    """Remove tracked components; preserve data and TLS credentials by default."""
+    installation = local_inventory(profile, root)
+    if targets is None:
+        targets = [
+            name
+            for name, state in installation.state["components"].items()
+            if state.get("status") not in {"uninstalled", "purged"}
+        ]
+    if not targets:
+        raise StackError("No recorded components require removal.")
+    run_component_uninstall(
+        targets, profile, root, purge, dry_run, yes, confirm_data_loss
+    )
+
+
+def run_component_uninstall(
+    targets: list[str],
+    profile: Path,
+    root: Path | None,
+    purge: bool,
+    dry_run: bool,
+    yes: bool,
+    confirm_data_loss: bool,
+) -> None:
+    ordered = component_order(targets)
+    selected = [name for name in reversed(ordered) if name in targets]
+    core_targets = [name for name in targets if name in REGISTRY]
+    config = Configuration(profile, load_connector=False, targets=core_targets)
+    deployment = Deployment(
+        config, stack_root(root, []), Runner(config.profile.context), core_targets
+    )
     installation = Installation(deployment)
     if not installation.exists:
         raise StackError("No installation inventory; refusing untracked deletion")
-    installation.bind()
-    selected = installation.removal_targets(targets)
     typer.echo(f"Target: {config.profile.context}; installation {installation.state['id']}")
     typer.echo("Removing: " + ", ".join(selected) + "; dependencies not selected will remain.")
-    typer.echo("Warning: external workloads using these controllers are not tracked as dependents.")
-    if "monitoring" in selected and (
-        installation.state["components"].get("ai-gateway", {}).get("status") == "installed"
-        and "ai-gateway" not in selected
-    ):
-        typer.echo("Warning: Tempo will be absent; AI Gateway traces cannot be delivered.")
-    for record in installation.state["resources"]:
-        if record["component"] not in selected:
+    for dependent in COMPONENTS:
+        if dependent in selected:
             continue
+        dependencies = COMPONENTS[dependent].dependencies
+        if (
+            set(dependencies) & set(selected)
+            and installation.state["components"].get(dependent, {}).get("status")
+            not in {None, "uninstalled", "purged"}
+        ):
+            raise StackError(
+                f"Cannot remove dependency of {dependent}; remove {dependent} explicitly first"
+            )
+    custom_selected = [name for name in selected if name in OPTIONAL_COMPONENTS]
+    core_selected = [name for name in selected if name in REGISTRY]
+    previews = []
+    for name in custom_selected:
+        previews.extend(
+            (name, *record)
+            for record in installation.component_removal_preview(name, purge)
+        )
+    installation.bind()
+    if core_selected:
+        core_selected = installation.removal_targets(core_selected)
+    core_records = [
+        record for record in installation.state["resources"] if record["component"] in core_selected
+    ]
+    for record in core_records:
         keep = record["kind"] in {
             "Namespace",
             "CustomResourceDefinition",
@@ -802,11 +851,21 @@ def uninstall(
             action = "retain"
         if record["kind"] == "CustomResourceDefinition" and purge:
             action = "remove only if proven unused"
-        typer.echo(f"  {action}: {record['kind']} {record.get('namespace', '')}/{record['name']}")
+        previews.append(
+            (
+                record["component"],
+                action,
+                record["kind"],
+                record.get("namespace", ""),
+                record["name"],
+            )
+        )
+    for component_name, action, kind, namespace_name, resource_name in previews:
+        typer.echo(f"  {action}: {kind} {namespace_name}/{resource_name} ({component_name})")
     if dry_run:
         typer.echo("Preview only; no changes made.")
         return
-    if not yes and not typer.confirm("Uninstall this platform?"):
+    if not yes and not typer.confirm("Uninstall the selected components?"):
         raise typer.Abort()
     if purge:
         typer.echo(
@@ -815,8 +874,12 @@ def uninstall(
         )
         if not confirm_data_loss and not typer.confirm("Confirm permanent managed data loss?"):
             raise typer.Abort()
-    for warning in installation.uninstall(purge, selected):
-        typer.echo("Warning: " + warning)
+    for name in custom_selected:
+        for warning in installation.uninstall_component(name, purge):
+            typer.echo("Warning: " + warning)
+    if core_selected:
+        for warning in installation.uninstall(purge, core_selected):
+            typer.echo("Warning: " + warning)
     typer.echo(
         "Uninstall complete. Shared namespaces and unselected components remain; "
         "removed Certificates no longer renew."
@@ -837,185 +900,3 @@ def list_installed_components(
         typer.echo(f"  {name}: {components[name]['status']}")
     if not components:
         typer.echo("  none")
-
-
-@addon_app.command("list")
-@guarded
-def list_installed_addons(
-    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
-    root: Path | None = typer.Option(None, "--stack-root"),
-) -> None:
-    """List recorded addons and their local inventory status."""
-    installation = local_inventory(profile, root)
-    addons = installation.state["addons"]
-    typer.echo("Recorded addons (local inventory; live health is not checked):")
-    for name in sorted(addons):
-        typer.echo(f"  {name}: {addons[name]['status']}")
-    if not addons:
-        typer.echo("  none")
-
-
-@addon_app.command("install")
-@guarded
-def install_addon(
-    name: str | None = typer.Argument(
-        None, help=f"Addon to install; omit to use inventory.yaml selection ({', '.join(ADDONS)})."
-    ),
-    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
-    root: Path | None = typer.Option(None, "--stack-root"),
-    namespace: str = typer.Option("", help="LibreChat namespace (default: librechat)."),
-    chart_version: str = typer.Option("2.0.17", help="LibreChat Helm chart version."),
-    rag_image: str = typer.Option("", help="Override the pinned RAG API image."),
-    with_code_interpreter: bool = typer.Option(
-        False,
-        "--with-code-interpreter",
-        help="Install CodeAPI and enable LibreChat code execution (requires built ARM64 images).",
-    ),
-    uploads_archive: Path | None = typer.Option(
-        None, help="Restore an existing uploads backup tar before upgrading."
-    ),
-    dry_run: bool = typer.Option(False, help="Run preflight and render without applying."),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm installation noninteractively."),
-) -> None:
-    """Validate, preflight, then install or reconcile an addon."""
-    if name:
-        names = [name]
-    else:
-        names = local_inventory(profile, root).state.get("desired", {}).get("addons", [])
-        if not names:
-            raise StackError(
-                "No addons selected in inventory.yaml; name an addon or revise the init selection."
-            )
-    selected = set(names)
-    ordered = addon_order(names)
-    if "librechat" not in selected and (
-        namespace
-        or chart_version != "2.0.17"
-        or rag_image
-        or uploads_archive
-        or with_code_interpreter
-    ):
-        raise StackError(
-            "--namespace, --chart-version, --rag-image, --uploads-archive and "
-            "--with-code-interpreter "
-            "apply only to LibreChat"
-        )
-    stack = stack_root(root, [])
-    typer.echo("Addon installation order: " + ", ".join(ordered))
-    confirmed = yes
-    pending: set[str] = set()
-    for selected_name in ordered:
-        addon_type = ADDONS[selected_name]
-        addon = addon_type(
-            profile=profile,
-            root=stack,
-            **(
-                {
-                    "namespace": namespace or "librechat",
-                    "chart_version": chart_version,
-                    **({"rag_image": rag_image} if rag_image else {}),
-                    "uploads_archive": uploads_archive,
-                    "with_code_interpreter": with_code_interpreter,
-                }
-                if selected_name == "librechat"
-                else {}
-            ),
-        )
-        if (
-            selected_name not in selected
-            and addon.installation.state["addons"].get(selected_name, {}).get("status")
-            == "installed"
-        ):
-            typer.echo(f"Dependency {selected_name} already installed; checking via its dependent.")
-            continue
-        deferred = pending.intersection(getattr(addon_type, "addon_dependencies", ()))
-        if dry_run and deferred:
-            addon.deployment.render_charts()
-            typer.echo(
-                f"Addon {selected_name}: local manifests and charts rendered. "
-                "Live preflight deferred until addons are installed: "
-                f"{', '.join(sorted(deferred))}. "
-                "Addon readiness has NOT been verified."
-            )
-            pending.add(selected_name)
-            continue
-        values, db_password, warnings = addon.check(
-            progress=lambda message: typer.echo("  " + message)
-        )
-        typer.echo(
-            f"Target: {addon.config.profile.context}; addon {selected_name}; "
-            f"namespace {getattr(addon, 'namespace', selected_name)}"
-        )
-        typer.echo(
-            f"Rendered {sum(len(docs) for docs in addon.deployment.templates.values())} "
-            f"chart resources and "
-            f"{sum(len(docs) for docs in addon.deployment.resources.values())} addon manifests."
-        )
-        if values.get("ENKI_GATEWAY_API_KEY") == "sk-local-vllm":
-            typer.echo(
-                "Warning: using placeholder gateway API key; "
-                "set a real key if authentication is enabled."
-            )
-        if selected_name == "librechat" and not values.get("FIRECRAWL_API_KEY"):
-            typer.echo("Warning: Crawl4AI Firecrawl shim key is missing; web scraping may fail.")
-        for warning in warnings:
-            typer.echo("Warning: " + warning)
-        if dry_run:
-            pending.add(selected_name)
-            continue
-        if not confirmed:
-            if not typer.confirm(
-                "Install the selected addon(s) and their dependencies on this cluster?"
-            ):
-                raise typer.Abort()
-            confirmed = True
-        addon.install(values, db_password)
-        typer.echo(f"Addon {selected_name} installed. Inventory: {addon.installation.path}")
-    if dry_run:
-        typer.echo("Dry run complete; no cluster changes made.")
-        return
-
-
-@addon_app.command("uninstall")
-@guarded
-def uninstall_addon(
-    name: str = typer.Argument(..., help=f"Addon to remove: {', '.join(ADDONS)}."),
-    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
-    root: Path | None = typer.Option(None, "--stack-root"),
-    purge: bool = typer.Option(False, help="Also delete managed addon data and secrets."),
-    dry_run: bool = typer.Option(False, help="Preview recorded resources without deletion."),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm addon removal."),
-    confirm_data_loss: bool = typer.Option(
-        False, help="Additional noninteractive purge confirmation."
-    ),
-) -> None:
-    """Remove an addon from the shared installation inventory."""
-    if name not in ADDONS:
-        raise StackError(f"Unknown addon: {name}; choose from {', '.join(ADDONS)}")
-    config = Configuration(profile, load_connector=False, targets=[])
-    deployment = Deployment(
-        config, stack_root(root, []), Runner(config.profile.context), targets=[]
-    )
-    installation = Installation(deployment)
-    records = installation.addon_removal_preview(name, purge)
-    typer.echo(f"Target: {config.profile.context}; addon {name}")
-    for action, kind, namespace, resource_name in records:
-        typer.echo(f"  {action}: {kind} {namespace}/{resource_name}")
-    if dry_run:
-        typer.echo("Preview only; no changes made.")
-        return
-    if not yes and not typer.confirm(f"Uninstall addon {name}?"):
-        raise typer.Abort()
-    if purge:
-        typer.echo(
-            "Purge deletes managed credentials and PVCs; backing disk behavior follows "
-            "the StorageClass reclaim policy. Local secrets.yaml is retained."
-        )
-        if not confirm_data_loss and not typer.confirm("Confirm permanent addon data loss?"):
-            raise typer.Abort()
-    for warning in installation.uninstall_addon(name, purge):
-        typer.echo("Warning: " + warning)
-    if purge:
-        typer.echo(f"Addon {name} purged; local secrets.yaml and namespace remain.")
-    else:
-        typer.echo(f"Addon {name} uninstalled; retained credentials and data remain available.")

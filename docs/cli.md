@@ -5,10 +5,9 @@ directly. It does not call the shell installers. Helm values and Kubernetes
 manifests remain the source of truth; orchestration pins live in
 [`helm/platform.yaml`](../helm/platform.yaml).
 Component-specific composition, credentials and readiness live in
-[`cli/enkictl/components/`](../cli/enkictl/components/), with optional addon
-lifecycle commands under [`cli/enkictl/addons/`](../cli/enkictl/addons/);
-ownership and execution remain shared. The superseded core shell installers
-have been removed.
+[`cli/enkictl/components/`](../cli/enkictl/components/); ownership and execution
+are shared across platform services and applications. The superseded core shell
+installers have been removed.
 
 ## Install the tooling
 
@@ -39,7 +38,6 @@ standalone GPU Operator.
 
 ```bash
 enkictl component list -p profiles/customer/profile.yaml
-enkictl addon list -p profiles/customer/profile.yaml
 enkictl init -p profiles/customer/profile.yaml
 enkictl init --component auth --component kserve -p profiles/customer/profile.yaml
 enkictl install -p profiles/customer/profile.yaml --dry-run
@@ -110,13 +108,11 @@ The CLI also normalizes whole-core CPU quantities in LLM config containers
 CPU amounts are unchanged; this avoids Helm server-side apply conflicts on
 semantically identical values without forcing ownership from the controller.
 
-Top-level `install` uses `desired.components` and `desired.addons` saved by `init`
-in the profile's adjacent `inventory.yaml`. It installs components (and missing
-component dependencies) first, then selected addons, stopping on failure while
-retaining recovery inventory. An explicitly empty component selection supports
-addon-only installation when its component prerequisites are already installed.
-Without a saved component selection, install uses full-core defaults; addons
-remain opt-in. An entirely empty selection is rejected.
+Top-level `install` uses the selected `desired.components` saved by `init` in
+the adjacent `inventory.yaml`. It installs selected components and their
+dependencies in one dependency order, stopping on failure while retaining
+recovery inventory. Applications such as LibreChat remain opt-in. Without a
+saved selection, install uses full-core defaults. An empty selection is rejected.
 
 Failed Helm, Kustomize and kubectl commands report their exit code and full
 captured stderr/stdout, including partial output on timeout. This applies to
@@ -126,13 +122,12 @@ credentials in their output. Diagnostics are not redacted or truncated: treat
 terminal output and captured logs as sensitive, and remove secrets before
 sharing them. Installation failures retain the inventory for recovery.
 
-Top-level `uninstall` removes all inventory-recorded addons before removing
-recorded components in reverse dependency order, including failed or partially
-installed items, regardless of the current desired selection. Already removed
+Top-level `uninstall` removes all inventory-recorded components in reverse
+dependency order, including failed or partially installed items, regardless of
+the current desired selection. Already removed
 items are skipped unless `--purge` is requested to clean up their retained data.
 It previews all removals before confirmation and preserves data by default.
-Use `component install/uninstall` and `addon install/uninstall` for individual
-operations; these commands remain available with their existing behavior.
+Use `component install/uninstall` for individual operations.
 
 Named installs are additive. Missing dependencies are previewed and installed in
 dependency order. Already-installed dependencies are checked for ownership and
@@ -141,15 +136,14 @@ No-target `init`, `validate` and `preflight` use the full-core defaults, with GP
 Operator only for `gpu: operator`. No-target `component install` uses the
 component selection saved by `init`; without a saved selection it uses the
 full-core default.
-`component list` and `addon list` show all entries in the shared local inventory
-with their recorded status, including failed, in-progress, and removed entries.
+`component list` shows all entries in the shared local inventory with their
+recorded status, including failed, in-progress, and removed entries.
 They do not query Kubernetes or report live health. A partially installed
 component can have applied resources but still be marked `failed`; rerun its
 install command to reconcile it rather than editing the inventory status.
-Explicit `component install <name>` and `addon install <name>` commands also
-persist their results in the profile's adjacent `inventory.yaml`, under
-`components` and `addons` respectively. Component dependencies installed along
-the way are recorded too, and unrelated inventory entries are preserved.
+Explicit `component install <name>` commands persist their results in the
+profile's adjacent `inventory.yaml` under `components`. Dependencies installed
+along the way are recorded too, and unrelated inventory entries are preserved.
 These commands do not change the `desired` selection saved by `init`; a dry run
 does not record an installation.
 
@@ -192,103 +186,30 @@ Already-installed certificate/auth dependencies do not require re-supplying
 their solver/connector inputs for a consumer-only operation. Complete existing
 profiles remain valid for fresh installations.
 
-## Addons: Activepieces
-
-Activepieces is selectable in `enkictl init` and managed in the same profile
-inventory as other addons:
-
-```bash
-enkictl addon install activepieces -p profiles/customer/profile.yaml --dry-run
-enkictl addon install activepieces -p profiles/customer/profile.yaml
-enkictl addon uninstall activepieces -p profiles/customer/profile.yaml
-enkictl addon uninstall activepieces -p profiles/customer/profile.yaml --purge
-```
-
-It requires the installed `ai-gateway` and `auth` components and profile domain/TLS
-settings. `enkictl init` selects `auth` automatically when Activepieces is selected.
-The CLI installs the pinned Helm chart, bundled PostgreSQL and standalone Redis into
-the `activepieces` namespace, with persistent storage using the profile's
-StorageClass. The chart uses `ghcr.io/enki-farm/activepieces:latest` with
-`imagePullPolicy: Always`. Upstream chart values and provenance are in
-[helm/activepieces](../helm/activepieces).
-
-The shared Envoy Gateway serves `https://ap.<domain>`. Its OIDC `SecurityPolicy`
-authenticates browser/API traffic with Dex client `activepieces` and maps verified
-JWT claims to the `X-Auth-Request-*` headers consumed by the patched image. The
-callback is `https://ap.<domain>/oauth2/callback`. The addon sets
-`AP_PROXY_AUTH_ENABLED=true` and bootstraps the administrator
-`marco@enki.swiss`. Keep this address aligned with the user's Dex email claim.
-
-Webhook triggers remain publicly reachable at `/api/v1/webhooks/*` through a more
-specific HTTPRoute. That route strips all proxy identity headers before forwarding;
-do not add other unauthenticated paths. Flows run in `UNSANDBOXED` mode, so only
-trusted users should have access. Self-signed profiles mount the platform CA for
-internal HTTPS calls. Verify DNS and HTTPS from pods before relying on webhooks or
-piece downloads.
-
-Credentials are reused from the live Secret or generated and saved privately
-under `addons.activepieces` in profile-relative `secrets.yaml`:
-
-```yaml
-addons:
-  activepieces:
-    ACTIVEPIECES_API_KEY: platform-admin-or-service-api-key
-    ENKI_GATEWAY_API_KEY: optional-gateway-api-key
-    AP_ENCRYPTION_KEY: optional-32-character-hex-key
-    AP_JWT_SECRET: optional-secret-of-at-least-32-characters
-    AP_POSTGRES_PASSWORD: optional-existing-database-password
-    AP_REDIS_PASSWORD: optional-existing-redis-password
-```
-
-After Helm is ready, the CLI creates or updates the **Enki Gateway** OpenAI-compatible
-provider through the Activepieces API, pointing to `https://ai.<domain>/v1`
-with the `default` chat model. The CLI manages this provider's URL, credentials,
-and model list; rerunning the install restores that configuration. Configure any
-additional providers separately in the AI Center.
-The API call runs inside the pod; public routes remain protected by Dex.
-`ACTIVEPIECES_API_KEY` must have platform-admin/service access and is sent over
-stdin, not placed in Helm values or container environment variables. The gateway key
-defaults to `sk-local-vllm` for gateways without authentication; set the real key
-when authentication is enabled.
-
-On a first install without an Activepieces API key, Helm deploys the application,
-but provider provisioning fails explicitly and the addon remains marked failed.
-Log in at `https://ap.<domain>`, obtain an API key, save it in the local secrets
-file, then rerun the install. Reruns update the named provider without duplicating
-it or changing other providers, project access, or the default chat selection.
-
-Configured credentials that differ from the live Secret are rejected rather than
-rotated. Dry-run does not persist credentials or change the cluster. Uninstall
-retains Secrets and PVCs; `--purge` deletes managed credentials and data after
-the standard data-loss confirmation. Local `secrets.yaml` is always retained.
-LibreChat-specific flags do not apply to Activepieces.
-
-## Addons: LibreChat
+## Optional components: LibreChat
 
 LibreChat and its RAG API, PostgreSQL/pgvector database, upload storage,
-self-hosted artifact bundler and protected routes are managed together as an addon
-in the same profile inventory as
-core components. SearXNG and Crawl4AI are also managed addons:
+self-hosted artifact bundler and protected routes are managed as one component.
+SearXNG and Crawl4AI are components too:
 
 ```bash
-enkictl addon install searxng -p profiles/customer/profile.yaml
-enkictl addon install crawl4ai -p profiles/customer/profile.yaml
-enkictl addon install librechat -p profiles/customer/profile.yaml --dry-run
-enkictl addon install librechat -p profiles/customer/profile.yaml
-enkictl addon install librechat -p profiles/customer/profile.yaml \
+enkictl component install searxng -p profiles/customer/profile.yaml
+enkictl component install crawl4ai -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml --dry-run
+enkictl component install librechat -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml \
   --with-code-interpreter --dry-run
-enkictl addon uninstall librechat -p profiles/customer/profile.yaml --dry-run
-enkictl addon uninstall librechat -p profiles/customer/profile.yaml
-enkictl addon uninstall librechat -p profiles/customer/profile.yaml --purge
+enkictl component uninstall librechat -p profiles/customer/profile.yaml --dry-run
+enkictl component uninstall librechat -p profiles/customer/profile.yaml
+enkictl component uninstall librechat -p profiles/customer/profile.yaml --purge
 ```
 
-Install uses the profile's `chat.<domain>` hostname and requires `ai-gateway`,
-`kserve` and `auth` to be installed in that profile's inventory, plus a Ready
-`inference/bge-embeddings` InferenceService. It installs SearXNG, then Crawl4AI
-before checking and installing LibreChat. Already installed addon dependencies
-are left unchanged; name them explicitly to reconcile them. Core component
-selection is not modified. Crawl4AI requires the installed `ai-gateway`
-component. SearXNG has no core component dependencies.
+LibreChat uses the profile's `chat.<domain>` hostname and requires `ai-gateway`,
+`kserve`, `auth`, SearXNG and Crawl4AI, plus a Ready
+`inference/bge-embeddings` InferenceService. Dependencies are resolved and
+installed in order. Already installed dependencies are left unchanged; name
+them explicitly to reconcile them. Crawl4AI requires `ai-gateway`; SearXNG has
+no dependencies.
 Existing release/resource ownership is required; the CLI refuses to
 adopt unmanaged resources or releases.
 Dry-run renders dependencies without applying them; dependent live checks are
@@ -300,14 +221,14 @@ local registration and public shared links are disabled. Social account
 creation is available only through OpenID. The auth component owns the
 `librechat` client and its callback at `https://chat.<domain>/oauth/openid/callback`.
 On older CLI installations, first run `enkictl component install auth` with the
-same profile to register the client, then reinstall LibreChat. The addon
+same profile to register the client, then reinstall LibreChat. The component
 checks the callback and matching credentials before upgrading. Self-signed
 profiles mount the platform CA bundle without disabling TLS verification.
 
 Scheduled Chats are enabled as an experimental LibreChat feature. All users
 allowed by the Dex group gate can create schedules, subject to the upstream
 defaults of 10 schedules per user, a 60-minute minimum interval, automatic
-disable after 5 consecutive failures, and at most 5 admitted runs. The addon
+disable after 5 consecutive failures, and at most 5 admitted runs. The component
 provides a dedicated authenticated Redis Streams service for resumable and
 approval-paused agent runs; Redis is not shared with the optional CodeAPI
 service. MongoDB remains the durable default checkpointer. The Redis instance
@@ -325,14 +246,14 @@ DNS names and reconcile `enkictl component install certificates auth` on older
 installations to add nested wildcard TLS coverage and the separate Dex client.
 Visit `https://bundler.<domain>` in a top-level tab before using previews, then
 enable **Artifacts** in each agent's tools. See
-[artifact setup and validation](../k8s/addons/librechat/README.md#self-hosted-artifacts).
+[artifact setup and validation](../k8s/librechat/README.md#self-hosted-artifacts).
 
-Addon values use profile-relative `secrets.yaml`. User-provided or generated
-values are stored under `addons.librechat`; generated values are written with
+Component values use profile-relative `secrets.yaml`. User-provided or generated
+values are stored under `components.<name>`; generated values are written with
 owner-only permissions:
 
 ```yaml
-addons:
+components:
   searxng:
     SEARXNG_SECRET: optional-existing-secret
   crawl4ai:
@@ -366,7 +287,7 @@ enables code execution. Build and publish its ARM64 images and install the
 upstream NsJail seccomp profile on eligible nodes first. This no-KVM mode shares
 the host kernel and is restricted to trusted group members. These options and
 `--uploads-archive` apply only to LibreChat, not its dependencies. See the
-[LibreChat operations guide](../k8s/addons/librechat/README.md#code-interpreter)
+[LibreChat operations guide](../k8s/librechat/README.md#code-interpreter)
 for deployment and retention caveats.
 Existing uploads are checked before migration. If files are still in the old
 container, pass a validated backup archive with `--uploads-archive <tar>`; the
@@ -378,7 +299,7 @@ Secrets and PVCs for recovery/reinstall. `--purge` also deletes retained
 credentials and data, and requires a separate data-loss confirmation unless
 `--confirm-data-loss` is supplied together with `--yes`. Local `secrets.yaml`
 is not removed.
-Removing LibreChat leaves its addon dependencies installed. Uninstall LibreChat
+Removing LibreChat leaves its dependencies installed. Uninstall LibreChat
 before removing SearXNG or Crawl4AI; full-profile uninstall uses dependency order.
 
 ### Legacy option retirement
@@ -393,11 +314,11 @@ before removing SearXNG or Crawl4AI; full-profile uninstall uses dependency orde
 | Chart pins and platform values | `helm/platform.yaml` and existing Helm/Kustomize assets |
 | Arbitrary namespace/version flags, CRD takeover | Not exposed; fixed stack topology/pins and no adoption |
 | Dashboards-only, skip-tempo, skip-crds | Not exposed; reconcile the monitoring component |
-| Gateway usage-rate-limiting flag | Outside core scope; manual addon assets remain |
-| SearXNG/Crawl4AI shell installers | `enkictl addon install/uninstall searxng` / `crawl4ai` |
+| Gateway usage-rate-limiting flag | Outside core scope; manual component assets remain |
+| SearXNG/Crawl4AI shell installers | `enkictl component install/uninstall searxng` / `crawl4ai` |
 
-The addon commands refuse to adopt unmanaged resources or releases. Independent
-model and addon scripts remain separate.
+Component commands refuse to adopt unmanaged resources or releases. Independent
+model and application scripts remain separate.
 
 ## Configure a profile
 
@@ -410,15 +331,14 @@ enkictl validate --profile profiles/customer/profile.yaml --render
 No-target init asks for platform, context, one base domain, TLS mode, Dex connector,
 credentials and groups for the active apps. It offers GitHub/Entra starters or
 one arbitrary Dex connector YAML file. The review screen hides secrets and lets
-you revise platform, component/addon selections, TLS or auth settings before saving.
+you revise platform, component selections, TLS or auth settings before saving.
 The wizard uses interactive checkbox/select/text/password prompts when run in a
 terminal. All components supported by the selected platform are checked by
 default; the recommended setup is to install all components. On AKS, GPU Operator
-is excluded because it is unsupported there. Addons are opt-in. Repeat
+is excluded because it is unsupported there. Application components are opt-in. Repeat
 `--component NAME` to preselect a custom component set (replacing the all-selected
 default). Selections are saved to the profile's `inventory.yaml`; `component
-install` with no targets uses its selected components, and `addon install` with no
-addon name uses its selected addons. `init` only configures local files; it does
+install` with no targets uses the saved selection. `init` only configures local files; it does
 not install cluster resources.
 
 The only checked-in profile is [`profiles/example/`](../profiles/example/).
@@ -569,20 +489,18 @@ are not printed; failures identify the phase and retain recovery inventory.
 Inspect resource events and CertificateRequest/Order/Challenge status for
 issuance problems, without dumping Secret contents.
 
-On a fresh profile, `install --dry-run` renders selected addons locally but
-explicitly defers their live checks until their component prerequisites are
-installed. This is not a successful addon preflight. If those prerequisites are
-already installed, the usual live addon preflight runs. A real install always
-runs addon checks after component installation and before applying that addon.
-External prerequisites (for LibreChat: SearXNG, Crawl4AI and the Ready BGE model)
-remain operator-managed and can stop the addon stage; completed components stay
-installed. Use individual addon commands for namespace, version, image or
-uploads-migration overrides; profile-wide installation uses addon defaults.
+On a fresh profile, `install --dry-run` renders selected components locally and
+defers dependent live checks until prerequisites are installed. This is not a
+successful preflight. A real install checks each component after its
+dependencies. External prerequisites (for LibreChat: the Ready BGE model)
+remain operator-managed and can stop installation; completed components stay
+installed. Use `component install librechat` for namespace, version, image or
+uploads-migration overrides; profile-wide installation uses defaults.
 
 The core install contains cert-manager, Gateway/AI Gateway, Dex,
 Prometheus/Grafana/Tempo, optional Spark GPU Operator, KServe and Zot.
 Top-level install also includes explicitly selected
-optional addons (including LibreChat). Models remain separate: the core CLI does
+selected optional components (including LibreChat). Models remain separate: the CLI does
 not install model endpoints or their machine-authentication policy. Install the
 [Gateway API-key policy](authentication.md#machine-access-gateway-api-keys)
 with `kubectl apply -k models` and install the selected model packages separately.

@@ -29,13 +29,18 @@ benchmark/results/
 !.env.example
 !.env.*.example
 
-# python
-__pycache__
+# Python artifacts
+__pycache__/
+*.py[cod]
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+
 profiles/*
 !profiles/example
 
 # Ignore own model overrides
 models/enki_*/
+
+# Ignore PoC components
+/comfyui/

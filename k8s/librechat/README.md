@@ -1,6 +1,6 @@
 # LibreChat With Local RAG
 
-The `enkictl addon` commands manage the LibreChat Helm release plus a standalone
+The `enkictl component` commands manage the LibreChat Helm release plus a standalone
 RAG API Deployment, PostgreSQL/pgvector StatefulSet, artifact bundler Deployment
 and internal Services in
 the LibreChat namespace. The upstream RAG subchart stays disabled. Chat
@@ -12,8 +12,8 @@ agent runs; it is separate from the optional CodeAPI Redis.
 
 - `ai-gateway`, `kserve` and `auth` installed by `enkictl` using the same profile.
 - `auth.chat_group` or `auth.access_group` for the required Dex group.
-- SearXNG and Crawl4AI are installed automatically as CLI addon dependencies.
-- Independently installed [BGE model](../../../models/bge-embeddings/README.md).
+- SearXNG and Crawl4AI are installed automatically as component dependencies.
+- Independently installed [BGE model](../../models/embedding/README.md).
 - Default storage class; this first version targets ARM64 DGX Spark.
 - Dex-only login is managed by the CLI.
 
@@ -31,11 +31,11 @@ prevents OpenAI-specific tokenization of inputs for this local model.
 ```bash
 kubectl apply -k models/bge-embeddings
 kubectl wait -n inference --for=condition=Ready inferenceservice/bge-embeddings --timeout=15m
-enkictl addon install librechat -p profiles/customer/profile.yaml --dry-run
-enkictl addon install librechat -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml --dry-run
+enkictl component install librechat -p profiles/customer/profile.yaml
 ```
 
-The addon uses `chat.<domain>` and the AI Gateway URL derived from the selected
+The component uses `chat.<domain>` and the AI Gateway URL derived from the selected
 profile. Existing resources or Helm releases not owned by that profile's CLI
 inventory are not adopted. The CLI configures Dex-only login, disabling local
 login/registration and public shared links. Access requires `auth.chat_group`,
@@ -47,10 +47,10 @@ fixed namespaces and the embedding model always remains in `inference`.
 `--chart-version` selects another LibreChat chart version and
 `--rag-image` overrides the pinned RAG API image. Dry-run performs read-only
 preflight and rendering without applying cluster resources or saving generated
-secrets. If addon dependencies are not installed yet, dry-run renders them and
+secrets. If component dependencies are not installed yet, dry-run renders them and
 defers LibreChat's live preflight, explicitly reporting that readiness is unverified.
 
-The addon command checks model readiness, preserves/generates credentials, applies
+The component command checks model readiness, preserves/generates credentials, applies
 RAG and Redis resources, waits for PostgreSQL and Redis, verifies database
 authentication, waits for the API, and tests a real embedding from the API pod
 before upgrading LibreChat. A failed check prevents the Helm upgrade, but
@@ -72,7 +72,7 @@ This is restart persistence, not high availability or backup, and the policy
 requires a CNI that enforces NetworkPolicy. MCP consent remains disabled, so
 scheduled runs cannot use MCP tools that require interactive authorization.
 
-Credential inputs live under `addons.librechat` in the profile-relative
+Credential inputs live under `components.librechat` in the profile-relative
 `secrets.yaml`. The CLI preserves existing Kubernetes Secrets on rerun and
 writes generated values locally with restricted permissions. Crawl4AI's API
 token and Firecrawl shim key are read from its `crawl4ai-credentials` Secret if
@@ -123,8 +123,8 @@ Before upgrading an older installation:
 
    ```bash
    enkictl component install certificates auth -p profiles/customer/profile.yaml
-   enkictl addon install librechat -p profiles/customer/profile.yaml --dry-run
-   enkictl addon install librechat -p profiles/customer/profile.yaml
+   enkictl component install librechat -p profiles/customer/profile.yaml --dry-run
+   enkictl component install librechat -p profiles/customer/profile.yaml
    ```
 
    The platform Certificate now also covers `*.bundler.<domain>`; the ordinary
@@ -141,7 +141,7 @@ Before upgrading an older installation:
    the tool selected. See the upstream [feature guide](https://www.librechat.ai/docs/features/artifacts)
    and [configuration guide](https://www.librechat.ai/docs/configuration/artifacts).
 
-The installer tracks the bundler resources and credentials in the addon
+The installer tracks the bundler resources and credentials in the component
 inventory, waits for the Deployment and both protected routes, and requires
 policy acceptance before upgrading LibreChat. Uninstall removes the workload,
 routes and policy through that inventory; normal secret-retention rules apply.
@@ -166,9 +166,9 @@ images:
 ```bash
 docker login ghcr.io
 bash scripts/build-code-interpreter-images.sh
-enkictl addon install librechat -p profiles/customer/profile.yaml \
+enkictl component install librechat -p profiles/customer/profile.yaml \
   --with-code-interpreter --dry-run
-enkictl addon install librechat -p profiles/customer/profile.yaml \
+enkictl component install librechat -p profiles/customer/profile.yaml \
   --with-code-interpreter
 ```
 
@@ -184,7 +184,7 @@ the service.
 Install the upstream `seccomp/nsjail.json` from that release on every node that
 may schedule CodeAPI, at
 `/var/lib/kubelet/seccomp/profiles/nsjail.json`, using node configuration
-management. The addon enables the chart's Localhost seccomp profile and runs a
+management. The component enables the chart's Localhost seccomp profile and runs a
 read-only, unprivileged DaemonSet check before installing CodeAPI; it does not
 write files onto hosts. If the profile is missing, CodeAPI installation must
 not proceed.
@@ -199,17 +199,17 @@ NetworkPolicy admits only the LibreChat pod.
 Redis, MinIO and runtime packages use persistent `local-path` claims (1Gi,
 5Gi and 10Gi respectively); worker scratch remains ephemeral. LibreChat's
 explicit file deletion and expired-file sweep delete corresponding CodeAPI
-objects. The addon does not set a retention policy, and conversation deletion
+objects. The component does not set a retention policy, and conversation deletion
 alone has not been verified to remove those file records. Configure and verify
 LibreChat file expiry before production use; do not assume artifacts are
-temporary per conversation under the default retention settings. Normal addon
+temporary per conversation under the default retention settings. Normal component
 uninstall retains CodeAPI credentials and claims; `--purge` removes managed
 data after confirmation.
 
 ## Existing Upload Migration
 
 The new 10Gi PVC mounts `/app/uploads`. Existing files in the old container
-must not be hidden by that mount. The addon refuses an upgrade while such
+must not be hidden by that mount. The component refuses an upgrade while such
 files exist unless a backup archive is supplied.
 
 During a maintenance window, stop user uploads and archive the running pod's
@@ -220,17 +220,17 @@ umask 077
 kubectl exec -n librechat deployment/librechat-librechat -- \
   tar -C /app/uploads -cf - . > /secure/backup/librechat-uploads.tar
 tar -tf /secure/backup/librechat-uploads.tar
-enkictl addon install librechat -p profiles/customer/profile.yaml \
+enkictl component install librechat -p profiles/customer/profile.yaml \
   --uploads-archive /secure/backup/librechat-uploads.tar
 ```
 
-Supply only an archive you created and trust. The addon restores it into the new
+Supply only an archive you created and trust. The component restores it into the new
 PVC using a temporary nonroot pod before the Helm upgrade, then deletes that
 pod. Do not resume uploads until installation completes. Preserve the archive
 until file access is verified. Re-running archive restoration after the upload
 mount is active is rejected. LibreChat uses Recreate updates for its
 single-replica RWO storage, so upgrades include a short interruption.
-When upgrading an existing RollingUpdate Deployment, the addon first
+When upgrading an existing RollingUpdate Deployment, the component first
 atomically sets Recreate and removes its old rollingUpdate fields. This avoids
 Helm server-side apply retaining an invalid combination of both strategies.
 The strategy-only migration does not restart pods; the subsequent Helm upgrade
@@ -242,7 +242,7 @@ performs the rollout.
 | --- | --- | --- |
 | `data-librechat-rag-db-0` | 20Gi | PostgreSQL vectors and chunk content |
 | `librechat-uploads` | 10Gi | Original host-storage uploads |
-| Existing `huggingface-cache` in `inference` | 100Gi shared | Model cache; not created by this addon |
+| Existing `huggingface-cache` in `inference` | 100Gi shared | Model cache; not created by this component |
 | API staging `emptyDir` | 1Gi limit | Temporary ingestion files |
 
 Existing MongoDB, image and Meilisearch volumes are unchanged. RAG staging
@@ -252,7 +252,7 @@ pod restarts but are not protection against node/disk loss. Deleting PVCs
 can destroy data according to the storage class reclaim policy; do not remove
 them during routine upgrades. StatefulSet claim retention defaults to Retain.
 
-The database password is read from `addons.librechat.RAG_POSTGRES_PASSWORD` in
+The database password is read from `components.librechat.RAG_POSTGRES_PASSWORD` in
 the profile-relative `secrets.yaml`, otherwise reused from
 `librechat-rag-db-credentials`, otherwise generated. The CLI refuses mismatched passwords and an existing database
 PVC without its Secret. PostgreSQL only applies `POSTGRES_PASSWORD` on first
@@ -260,7 +260,7 @@ initialization: perform role rotation explicitly, update the Secret and
 restart consumers. Keep the original Secret for disaster recovery.
 
 Uninstall retains credentials and PVCs. To intentionally delete that data, use
-`enkictl addon uninstall librechat -p profiles/customer/profile.yaml --purge`;
+`enkictl component uninstall librechat -p profiles/customer/profile.yaml --purge`;
 interactive confirmation is required, or pass `--yes --confirm-data-loss`.
 Local `secrets.yaml` is never deleted by purge.
 
@@ -310,7 +310,7 @@ kubectl logs -n librechat statefulset/librechat-rag-db
 kubectl logs -n inference deployment/bge-embeddings-predictor
 ```
 
-The addon tests cover composition, credential handling, archive validation and
+The component tests cover composition, credential handling, archive validation and
 ownership retention; the separate model smoke test exercises actual CPU vLLM.
 After deployment, check PDF/Markdown/TXT uploads, retrieval of a unique fact,
 file reuse/deletion, cross-user isolation, and persistence across pod restarts.

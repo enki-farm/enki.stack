@@ -49,7 +49,12 @@ def assert_container_resources(value, source, defaults=None):
 
 def test_authored_workload_resources():
     for directory in (
-        "k8s/addons",
+        "k8s/ai-gateway-ratelimit",
+        "k8s/comfyui",
+        "k8s/crawl4ai",
+        "k8s/librechat",
+        "k8s/nemo-guardrails",
+        "k8s/searxng",
         "k8s/aks",
         "k8s/cert-manager",
         "k8s/dex",

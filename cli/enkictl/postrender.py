@@ -14,7 +14,7 @@ KEEP = {"Secret", "PersistentVolumeClaim", "CustomResourceDefinition", "Namespac
 
 
 def component_label(owner: str) -> str:
-    return owner.replace("addon:", "addon-", 1) if owner.startswith("addon:") else owner
+    return owner.removeprefix("addon:")
 
 
 def _normalize_llm_cpu(value: object) -> None:
@@ -47,7 +47,7 @@ def mark(doc: dict, installation: str, component: str | None = None) -> dict:
     if (
         doc.get("kind") == "NetworkPolicy"
         and metadata.get("name") == "codeapi-api"
-        and component == "addon:librechat"
+        and component in {"librechat", "addon:librechat"}
     ):
         doc.setdefault("spec", {})["ingress"] = [
             {

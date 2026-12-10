@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from enkictl.addons.librechat import NAME, OWNER
+from enkictl.components.librechat import NAME, OWNER
 from enkictl.config import StackError
 from enkictl.lifecycle import Installation, identity
 from enkictl.postrender import LABEL, mark
@@ -613,21 +613,21 @@ def test_replaced_resource_refused(installation):
 
 
 def test_replaced_helm_resource_with_matching_release_is_owned(installation):
-    doc = resource("ServiceAccount", "activepieces-redis", "activepieces")
-    installation.component = "addon:activepieces"
-    installation.apply(doc, "addon")
+    doc = resource("ServiceAccount", "test-addon-redis", "test-addon")
+    installation.component = "test-addon"
+    installation.apply(doc, "component")
     record = installation.state["resources"][0]
-    record["release"] = "activepieces"
-    live = installation.runner.objects[("serviceaccount", "activepieces", "activepieces-redis")]
+    record["release"] = "test-addon"
+    live = installation.runner.objects[("serviceaccount", "test-addon", "test-addon-redis")]
     live["metadata"]["labels"].update(
         {
             "app.kubernetes.io/managed-by": "Helm",
-            "app.kubernetes.io/instance": "activepieces",
+            "app.kubernetes.io/instance": "test-addon",
         }
     )
     live["metadata"]["annotations"] = {
-        "meta.helm.sh/release-name": "activepieces",
-        "meta.helm.sh/release-namespace": "activepieces",
+        "meta.helm.sh/release-name": "test-addon",
+        "meta.helm.sh/release-namespace": "test-addon",
     }
     live["metadata"]["uid"] = "replacement"
 
@@ -635,12 +635,12 @@ def test_replaced_helm_resource_with_matching_release_is_owned(installation):
 
 
 def test_replaced_helm_resource_from_different_release_is_refused(installation):
-    doc = resource("ServiceAccount", "activepieces-redis", "activepieces")
-    installation.component = "addon:activepieces"
-    installation.apply(doc, "addon")
+    doc = resource("ServiceAccount", "test-addon-redis", "test-addon")
+    installation.component = "test-addon"
+    installation.apply(doc, "component")
     record = installation.state["resources"][0]
-    record["release"] = "activepieces"
-    live = installation.runner.objects[("serviceaccount", "activepieces", "activepieces-redis")]
+    record["release"] = "test-addon"
+    live = installation.runner.objects[("serviceaccount", "test-addon", "test-addon-redis")]
     live["metadata"]["labels"].update(
         {
             "app.kubernetes.io/managed-by": "Helm",
@@ -649,7 +649,7 @@ def test_replaced_helm_resource_from_different_release_is_refused(installation):
     )
     live["metadata"]["annotations"] = {
         "meta.helm.sh/release-name": "other-release",
-        "meta.helm.sh/release-namespace": "activepieces",
+        "meta.helm.sh/release-namespace": "test-addon",
     }
     live["metadata"]["uid"] = "replacement"
 
@@ -657,55 +657,55 @@ def test_replaced_helm_resource_from_different_release_is_refused(installation):
         installation.check_owned(record, live)
 
 
-def test_addon_removal_preview_accepts_replaced_resource_from_its_helm_release(installation):
+def test_component_removal_preview_accepts_replaced_resource_from_its_helm_release(installation):
     installation.deployment.components = []
     installation.deployment.acting = []
     installation.bind(write=True)
-    installation.state["addons"]["activepieces"] = {"status": "installed"}
-    installation.component = "addon:activepieces"
-    doc = resource("ServiceAccount", "activepieces-redis", "activepieces")
-    installation.apply(doc, "addon")
+    installation.state["components"]["test-addon"] = {"status": "installed"}
+    installation.component = "test-addon"
+    doc = resource("ServiceAccount", "test-addon-redis", "test-addon")
+    installation.apply(doc, "component")
     record = installation.state["resources"][-1]
-    record["release"] = "activepieces"
-    live = installation.runner.objects[("serviceaccount", "activepieces", "activepieces-redis")]
+    record["release"] = "test-addon"
+    live = installation.runner.objects[("serviceaccount", "test-addon", "test-addon-redis")]
     live["metadata"]["labels"].update(
         {
             "app.kubernetes.io/managed-by": "Helm",
-            "app.kubernetes.io/instance": "activepieces",
+            "app.kubernetes.io/instance": "test-addon",
         }
     )
     live["metadata"]["annotations"] = {
-        "meta.helm.sh/release-name": "activepieces",
-        "meta.helm.sh/release-namespace": "activepieces",
+        "meta.helm.sh/release-name": "test-addon",
+        "meta.helm.sh/release-namespace": "test-addon",
     }
     live["metadata"]["uid"] = "replacement"
 
-    preview = installation.addon_removal_preview("activepieces", purge=True)
+    preview = installation.component_removal_preview("test-addon", purge=True)
 
-    assert ("remove", "ServiceAccount", "activepieces", "activepieces-redis") in preview
+    assert ("remove", "ServiceAccount", "test-addon", "test-addon-redis") in preview
 
 
-def test_addon_removal_preview_accepts_recreated_generated_pvc_with_matching_component(
+def test_component_removal_preview_accepts_recreated_generated_pvc_with_matching_component(
     installation,
 ):
     installation.deployment.components = []
     installation.deployment.acting = []
     installation.bind(write=True)
-    installation.state["addons"]["activepieces"] = {"status": "installed"}
-    installation.component = "addon:activepieces"
-    doc = resource("PersistentVolumeClaim", "cache-activepieces-0", "activepieces")
+    installation.state["components"]["test-addon"] = {"status": "installed"}
+    installation.component = "test-addon"
+    doc = resource("PersistentVolumeClaim", "cache-test-addon-0", "test-addon")
     installation.apply(doc, "generated")
     record = installation.state["resources"][-1]
     record["status"] = "deleted"
     live = installation.runner.objects[
-        ("persistentvolumeclaim", "activepieces", "cache-activepieces-0")
+        ("persistentvolumeclaim", "test-addon", "cache-test-addon-0")
     ]
-    live["metadata"]["labels"]["enki.stack/component"] = "addon-activepieces"
+    live["metadata"]["labels"]["enki.stack/component"] = "addon-test-addon"
     live["metadata"]["uid"] = "replacement"
 
-    preview = installation.addon_removal_preview("activepieces", purge=True)
+    preview = installation.component_removal_preview("test-addon", purge=True)
 
-    assert ("remove", "PersistentVolumeClaim", "activepieces", "cache-activepieces-0") in preview
+    assert ("remove", "PersistentVolumeClaim", "test-addon", "cache-test-addon-0") in preview
 
 
 def test_partial_failure_inventory_is_recoverable(installation):
@@ -715,6 +715,38 @@ def test_partial_failure_inventory_is_recoverable(installation):
     record = yaml.safe_load(installation.path.read_text())["resources"][0]
     assert record["status"] == "pending"
     assert "uid" not in record
+
+
+def test_legacy_addon_inventory_is_normalized_to_components(installation):
+    installation.path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 2,
+                "id": "existing",
+                "profile": str(installation.config.path),
+                "status": "installed",
+                "components": {"auth": {"status": "installed"}},
+                "addons": {"librechat": {"status": "installed"}},
+                "desired": {"components": ["auth"], "addons": ["librechat"]},
+                "resources": [
+                    {"component": "addon:librechat", "kind": "Deployment", "name": "chat"}
+                ],
+                "releases": [{"component": "addon:librechat", "name": "librechat"}],
+                "credentials": {},
+            }
+        )
+    )
+
+    migrated = Installation(installation.deployment)
+
+    assert migrated.state["components"] == {
+        "auth": {"status": "installed"},
+        "librechat": {"status": "installed"},
+    }
+    assert migrated.state["desired"] == {"components": ["auth", "librechat"]}
+    assert migrated.state["resources"][0]["component"] == "librechat"
+    assert migrated.state["releases"][0]["component"] == "librechat"
+    assert "addons" not in migrated.state
 
 
 def test_legacy_generated_inventory_is_read_and_migrated_to_profile_yaml(installation):
@@ -759,17 +791,17 @@ def test_purge_after_uninstall_removes_retained_data(installation):
 @pytest.mark.parametrize("addon", [False, True])
 def test_uninstall_removes_generated_children_after_reconcilers(installation, monkeypatch, addon):
     installation.bind(write=True)
-    owner = "addon:activepieces" if addon else "warpgate"
+    owner = "test-addon" if addon else "monitoring"
     installation.component = owner
-    phase = "addon" if addon else "warpgate-instance"
-    installation.apply(resource("ConfigMap", "parent", "warpgate"), phase)
-    installation.apply(resource("ConfigMap", "child", "warpgate"), "generated")
+    phase = "component" if addon else "monitoring"
+    installation.apply(resource("ConfigMap", "parent", "monitoring"), phase)
+    installation.apply(resource("ConfigMap", "child", "monitoring"), "generated")
     if addon:
-        installation.state["addons"]["activepieces"] = {"status": "installed"}
+        installation.state["components"]["test-addon"] = {"status": "installed"}
     else:
-        installation.state["components"]["warpgate"] = {"status": "installed"}
+        installation.state["components"]["monitoring"] = {"status": "installed"}
     installation.state["releases"].append(
-        {"component": owner, "phase": phase, "name": "controller", "namespace": "warpgate"}
+        {"component": owner, "phase": phase, "name": "controller", "namespace": "monitoring"}
     )
     installation.save()
     monkeypatch.setattr(installation, "capture_generated", lambda: None)
@@ -779,7 +811,7 @@ def test_uninstall_removes_generated_children_after_reconcilers(installation, mo
     def delete(record):
         events.append(record["name"])
         if record["name"] == "child" and (
-            installation.runner.get("configmap", "parent", "warpgate") or "release" not in events
+            installation.runner.get("configmap", "parent", "monitoring") or "release" not in events
         ):
             raise StackError("Child is still being reconciled")
         original_delete(record)
@@ -794,12 +826,12 @@ def test_uninstall_removes_generated_children_after_reconcilers(installation, mo
     monkeypatch.setattr(installation, "delete", delete)
     monkeypatch.setattr(installation.runner, "helm", helm)
     if addon:
-        installation.uninstall_addon("activepieces")
+        installation.uninstall_component("test-addon")
     else:
-        installation.uninstall(False, ["warpgate"])
+        installation.uninstall(False, ["monitoring"])
 
     assert events == ["parent", "release", "child"]
-    assert installation.runner.get("configmap", "child", "warpgate") is None
+    assert installation.runner.get("configmap", "child", "monitoring") is None
 
 
 @pytest.mark.parametrize(
@@ -938,39 +970,39 @@ def test_addon_removal_is_separate_and_retains_then_purges_data(installation):
     installation.deployment.components = []
     installation.deployment.acting = []
     installation.bind(write=True)
-    installation.state["addons"][NAME] = {"status": "installed"}
+    installation.state["components"][NAME] = {"status": "installed"}
     installation.component = OWNER
     for doc in (
         resource("ConfigMap", "addon-config", "librechat"),
         resource("Secret", "addon-secret", "librechat"),
         resource("PersistentVolumeClaim", "addon-data", "librechat"),
     ):
-        installation.apply(doc, "addon")
+        installation.apply(doc, "component")
 
     assert installation.removal_targets() == []
-    preview = installation.addon_removal_preview(NAME)
+    preview = installation.component_removal_preview(NAME)
     assert {item[1] for item in preview} == {"ConfigMap", "Secret", "PersistentVolumeClaim"}
     assert {item[0] for item in preview} == {"remove", "retain"}
     installation.state["components"]["auth"] = {"status": "installed"}
 
-    installation.uninstall_addon(NAME)
+    installation.uninstall_component(NAME)
     assert installation.runner.get("configmap", "addon-config", "librechat") is None
     assert installation.runner.get("secret", "addon-secret", "librechat") is not None
     assert installation.runner.get("persistentvolumeclaim", "addon-data", "librechat") is not None
     assert installation.state["status"] == "installed"
 
-    installation.uninstall_addon(NAME, purge=True)
+    installation.uninstall_component(NAME, purge=True)
     assert installation.runner.get("secret", "addon-secret", "librechat") is None
     assert installation.runner.get("persistentvolumeclaim", "addon-data", "librechat") is None
-    assert installation.state["addons"][NAME]["status"] == "purged"
+    assert installation.state["components"][NAME]["status"] == "purged"
 
 
 @pytest.mark.parametrize("name", ["librechat", "searxng", "crawl4ai"])
 def test_generated_addon_resources_keep_inventory_owner(installation, name, monkeypatch):
     installation.bind(write=True)
-    installation.state["addons"][name] = {"status": "installed"}
+    installation.state["components"][name] = {"status": "installed"}
     generated = mark(
-        resource("Secret", "generated", name), installation.state["id"], f"addon:{name}"
+        resource("Secret", "generated", name), installation.state["id"], name
     )
     generated = installation.runner.put(generated)
     original_json = installation.runner.json
@@ -987,4 +1019,4 @@ def test_generated_addon_resources_keep_inventory_owner(installation, name, monk
     installation.capture_generated()
 
     record = next(r for r in installation.state["resources"] if r["name"] == "generated")
-    assert record["component"] == f"addon:{name}"
+    assert record["component"] == name

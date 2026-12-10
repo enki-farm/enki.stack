@@ -145,7 +145,23 @@ class Secrets(StrictModel):
     cloudflare_api_token: str | None = None
     azure_client_secret: str | None = None
     generated: dict[str, str] = Field(default_factory=dict)
-    addons: dict[str, dict[str, str]] = Field(default_factory=dict)
+    components: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def merge_legacy_addons(cls, value: object) -> object:
+        if isinstance(value, dict) and "addons" in value:
+            data = dict(value)
+            legacy = data.pop("addons")
+            current = data.get("components", {})
+            if not isinstance(legacy, dict) or not isinstance(current, dict):
+                raise ValueError("components and legacy addons must be mappings")
+            overlap = set(legacy) & set(current)
+            if any(legacy[name] != current[name] for name in overlap):
+                raise ValueError("conflicting component credentials")
+            data["components"] = {**legacy, **current}
+            return data
+        return value
 
 
 def read_yaml(path: Path) -> object:

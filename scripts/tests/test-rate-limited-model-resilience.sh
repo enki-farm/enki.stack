@@ -11,7 +11,7 @@ cleanup() {
   local exit_code=$?
   kube -n envoy-gateway-system delete networkpolicy enki-rate-limit-outage-test --ignore-not-found >/dev/null
   kube -n ai-gateway-ratelimit delete networkpolicy enki-rate-limit-outage-test --ignore-not-found >/dev/null
-  kube apply -f "$ROOT_DIR/k8s/addons/ai-gateway-ratelimit/redis.yaml" >/dev/null
+  kube apply -f "$ROOT_DIR/k8s/ai-gateway-ratelimit/redis.yaml" >/dev/null
   kube -n ai-gateway-ratelimit rollout status statefulset/redis --timeout=2m >/dev/null
   rm -rf "$WORK_DIR"
   return "$exit_code"
@@ -62,7 +62,7 @@ for component in ratelimit redis; do
   printf 'Original default during %s outage: HTTP 200\n' "$component"
   kube -n "$namespace" delete networkpolicy enki-rate-limit-outage-test >/dev/null
   if [[ "$component" == redis ]]; then
-    kube apply -f "$ROOT_DIR/k8s/addons/ai-gateway-ratelimit/redis.yaml" >/dev/null
+    kube apply -f "$ROOT_DIR/k8s/ai-gateway-ratelimit/redis.yaml" >/dev/null
   fi
   curl --silent --show-error --fail --retry 6 --retry-all-errors --retry-max-time 60 \
     --connect-timeout 5 --max-time 15 --config "$WORK_DIR/client.conf" \

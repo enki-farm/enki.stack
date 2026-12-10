@@ -4,7 +4,15 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from enkictl.config import Configuration, Profile, StackError, dump, private_write, read_yaml
+from enkictl.config import (
+    Configuration,
+    Profile,
+    Secrets,
+    StackError,
+    dump,
+    private_write,
+    read_yaml,
+)
 from enkictl.main import app
 
 
@@ -12,6 +20,13 @@ def test_valid_configuration(config):
     config.validate()
     assert config.profile.origin("auth") == "https://auth.platform.internal"
     assert config.references == {"CLIENT_ID", "CLIENT_SECRET"}
+
+
+def test_legacy_addon_secrets_are_normalized_to_components():
+    secrets = Secrets.model_validate({"addons": {"librechat": {"TOKEN": "secret"}}})
+
+    assert secrets.components == {"librechat": {"TOKEN": "secret"}}
+    assert "addons" not in secrets.model_dump()
 
 
 def test_legacy_access_group_is_preserved(profile_path):
@@ -82,8 +97,9 @@ def test_cli_help_and_offline_validate(profile_path):
     runner = CliRunner()
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0, result.output
-    for command in ("init", "validate", "preflight", "component", "addon"):
+    for command in ("init", "validate", "preflight", "component"):
         assert command in result.output
+    assert "addon" not in result.output
     result = runner.invoke(app, ["validate", "-p", str(profile_path)])
     assert result.exit_code == 0, result.output
     assert "never-print-me" not in result.output
@@ -106,8 +122,7 @@ def test_init_self_signed_conditional_prompts(profile_path):
                 "dgx-spark",
                 "test-only-never-contact",
                 "operator",
-                "auth",
-                "librechat",
+                "auth,librechat",
                 "platform.internal",
                 "self-signed",
                 "file",
@@ -127,29 +142,7 @@ def test_init_self_signed_conditional_prompts(profile_path):
     assert read_yaml(profile_path)["tls"] == {"mode": "self-signed"}
     assert read_yaml(profile_path)["auth"]["chat_group"] == ""
     assert read_yaml(profile_path.parent / "inventory.yaml")["desired"] == {
-        "components": ["auth"],
-        "addons": ["librechat"],
-    }
-
-
-def test_init_selecting_activepieces_adds_auth_component(profile_path, monkeypatch):
-    from enkictl import main
-
-    monkeypatch.setattr(main, "prompt_confirm", lambda *_: True)
-    monkeypatch.setattr(
-        main,
-        "prompt_selection",
-        lambda label, *_: [] if label == "Components to install" else ["activepieces"],
-    )
-    monkeypatch.setattr(main, "prompt", lambda _label, default="", secret=False: default)
-    monkeypatch.setattr(main, "prompt_choice", lambda _label, _choices, default: default)
-
-    result = CliRunner().invoke(app, ["init", "-p", str(profile_path)])
-
-    assert result.exit_code == 0, result.output
-    assert read_yaml(profile_path.parent / "inventory.yaml")["desired"] == {
-        "components": ["auth"],
-        "addons": ["activepieces"],
+        "components": ["auth", "librechat"],
     }
 
 
@@ -160,7 +153,6 @@ def test_init_review_can_switch_solver(profile_path):
         input="\n".join(
             [
                 "y",
-                "",
                 "",
                 "",
                 "",
@@ -199,32 +191,30 @@ def test_init_aks_defaults_to_components_without_gpu_operator(tmp_path):
     result = CliRunner().invoke(
         app,
         ["init", "-p", str(profile)],
-        input="aks\naks-context\nnone\nnone\nsave\n",
+        input="aks\naks-context\nnone\nsave\n",
     )
 
     assert result.exit_code == 0, result.output
     assert "GPU management" not in result.output
     inventory = read_yaml(tmp_path / "inventory.yaml")
-    assert inventory["desired"] == {"components": [], "addons": []}
+    assert inventory["desired"] == {"components": []}
     assert read_yaml(profile)["gpu"] == "existing"
 
 
 def test_init_defaults_to_all_supported_components(tmp_path, monkeypatch):
     from enkictl import main
 
-    monkeypatch.setattr(main, "REGISTRY", {"gpu-operator": object()})
     monkeypatch.setattr(main, "defaults", lambda _: ["gpu-operator"])
     result = CliRunner().invoke(
         app,
         ["init", "-p", str(tmp_path / "profile.yaml")],
-        input="dgx-spark\ntest-context\noperator\n\nnone\nsave\n",
+        input="dgx-spark\ntest-context\noperator\n\nsave\n",
     )
 
     assert result.exit_code == 0, result.output
     assert "Components to install" in result.output
     assert read_yaml(tmp_path / "inventory.yaml")["desired"] == {
         "components": ["gpu-operator"],
-        "addons": [],
     }
 
 

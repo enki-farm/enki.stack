@@ -17,7 +17,7 @@ resources:
   #- ../../kserve
   #- ../../../models/default
   #- ../../monitoring
-  - ../../addons/nemo-guardrails
+  - ../../nemo-guardrails
   # Its Secret lifecycle and upstream patches must not be bypassed by a raw apply.
 
 labels:

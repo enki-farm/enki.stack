@@ -3,7 +3,7 @@
 For fresh CLI deployments, use the [profile-driven CLI](cli.md): it collects
 active application groups, accepts GitHub/Entra or arbitrary Dex connectors,
 and stores supplied/generated credentials in ignored local `secrets.yaml`.
-The CLI manages Dex login for Grafana, Zot, Activepieces and the LibreChat addon.
+The CLI manages Dex login for Grafana, Zot and the LibreChat component.
 
 ## Zot
 
@@ -13,28 +13,6 @@ claim. Group members have read-only access to `models/**`; OCI publishing and
 pulling use the separate Basic-authenticated `zot.<domain>/v2` endpoint.
 Reconcile `auth` before Zot when upgrading an existing deployment. See the
 [Zot guide](../k8s/zot/README.md) for credentials, TLS, and verification.
-
-## Activepieces
-
-Activepieces uses Dex client `activepieces` with callback
-`https://ap.<domain>/oauth2/callback`. The `auth` component owns its generated
-client secret. Envoy Gateway's native OIDC policy handles browser sessions and
-forwards the Dex ID token only in a temporary Gateway-owned header. Its JWT
-filter validates the token and maps verified email/name claims to the headers
-required by the patched Activepieces image; the route removes the temporary
-token header before forwarding. Dex tokens are not sent as `Authorization`.
-No NGINX or oauth2-proxy is deployed.
-
-The Activepieces addon requires installed `auth` and copies the client secret into
-an addon-owned Secret for the `SecurityPolicy`. The app receives
-`AP_PROXY_AUTH_ENABLED=true` and
-`AP_PROXY_AUTH_BOOTSTRAP_ADMIN_EMAIL=marco@enki.swiss`. Change the bootstrap
-email in the addon configuration if the designated Dex admin changes.
-
-The specific `/api/v1/webhooks/*` HTTPRoute is public for external triggers and
-removes the proxy identity headers. All other app paths use the OIDC policy.
-Verify browser login, forged-header rejection and an actual webhook trigger before
-publishing.
 
 ## LibreChat
 
@@ -57,7 +35,7 @@ To upgrade an existing CLI deployment that predates the LibreChat client:
 
 ```bash
 enkictl component install auth -p profiles/customer/profile.yaml
-enkictl addon install librechat -p profiles/customer/profile.yaml
+enkictl component install librechat -p profiles/customer/profile.yaml
 ```
 
 The auth upgrade adds the new credential without changing Grafana keys and
@@ -68,18 +46,18 @@ TLS verification is never disabled. Complete the provider login in a browser
 to verify both member and nonmember access after deployment.
 
 Artifact previews use a separate Dex client `bundler` with callback
-`https://bundler.<domain>/oauth2/callback`. The LibreChat addon provisions a
+`https://bundler.<domain>/oauth2/callback`. The LibreChat component provisions a
 ClusterIP bundler Service and protects its React and wildcard static-preview
 routes with Envoy OIDC/JWT, enforcing the same chat group. Cookies are scoped
 only to `bundler.<domain>` and its children, never the base domain. Users must
 first visit that origin in a top-level tab to establish the bundler session.
 The `auth` component owns its stable client credential; existing installations
 must reconcile `certificates` and `auth` before reinstalling LibreChat.
-See [artifact setup and browser checks](../k8s/addons/librechat/README.md#self-hosted-artifacts).
+See [artifact setup and browser checks](../k8s/librechat/README.md#self-hosted-artifacts).
 
 ## Status And Scope
 
-Dex v2.44.0 is the OIDC issuer for Grafana, Zot, Activepieces and LibreChat. Dex trusts exactly one
+Dex v2.44.0 is the OIDC issuer for Grafana, Zot and LibreChat. Dex trusts exactly one
 upstream identity provider through a connector. Dex lives in `k8s/dex`; the
 `auth` component provisions it independently, while consumers provision their
 own credential copies and routes.

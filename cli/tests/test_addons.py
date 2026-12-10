@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from typer.testing import CliRunner
 
-from enkictl.addons.librechat import (
+from enkictl.components.librechat import (
     CHAT_SECRET,
     CODEAPI_IMAGE_REGISTRY,
     CODEAPI_IMAGE_TAG,
@@ -26,7 +26,7 @@ from enkictl.addons.librechat import (
     CODEAPI_SECRET_KEYS,
     NAME,
     OWNER,
-    LibreChatAddon,
+    LibreChatComponent,
     _replace_domain,
     _validate_archive,
 )
@@ -44,8 +44,8 @@ def test_domain_replacement_is_recursive():
 
 
 def test_librechat_composition_uses_profile_domain(profile_path, monkeypatch):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT, with_code_interpreter=True)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT, with_code_interpreter=True)
 
     values = addon.deployment.overrides["librechat"]
     assert values["librechat"]["configEnv"]["DOMAIN_CLIENT"] == "https://chat.platform.internal"
@@ -129,14 +129,14 @@ def test_librechat_rejects_unsupported_platform(profile_path, monkeypatch):
     profile_path.write_text(
         profile_path.read_text().replace("dgx-spark", "aks").replace("operator", "existing")
     )
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
     with pytest.raises(StackError, match="only dgx-spark"):
-        LibreChatAddon(profile_path, ROOT)
+        LibreChatComponent(profile_path, ROOT)
 
 
 def test_codeapi_image_preflight_requires_arm64(profile_path, monkeypatch):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT)
     inspected = []
 
     def inspect(args):
@@ -150,8 +150,8 @@ def test_codeapi_image_preflight_requires_arm64(profile_path, monkeypatch):
 
 
 def test_codeapi_image_preflight_reports_build_command(profile_path, monkeypatch):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT)
     monkeypatch.setattr(
         addon.runner,
         "run",
@@ -166,8 +166,8 @@ def test_codeapi_image_preflight_reports_build_command(profile_path, monkeypatch
 def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values(
     profile_path, monkeypatch
 ):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT, with_code_interpreter=True)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT, with_code_interpreter=True)
     crawl_secret = {
         "data": {
             "FIRECRAWL_SHIM_API_KEY": b64encode(b"crawl-shim").decode(),
@@ -193,7 +193,7 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
             }
         return None
 
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.get", get)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.get", get)
     values, database_password = addon._credentials()
 
     assert values["FIRECRAWL_API_KEY"] == "crawl-shim"
@@ -245,7 +245,7 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
             }
         return get(_runner, kind, name, namespace)
 
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.get", get_with_chat_key)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.get", get_with_chat_key)
     reused_values, _ = addon._credentials()
     assert reused_values["CODEAPI_JWT_PRIVATE_KEY"] == values["CODEAPI_JWT_PRIVATE_KEY"]
 
@@ -260,19 +260,19 @@ def test_addon_credentials_reuse_crawl4ai_secret_and_generate_persistable_values
             key: b64encode(values[key].encode()).decode() for key in CODEAPI_SECRET_KEYS
         }
     }
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.get", get)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.get", get)
     reused_values, _ = addon._credentials()
     assert reused_values["REDIS_PASSWORD"] == values["REDIS_PASSWORD"]
     for key in CODEAPI_SECRET_KEYS:
         assert reused_values[key] == values[key]
-    assert addon.config.secrets.addons[NAME] == {}
+    assert addon.config.secrets.components[NAME] == {}
 
 
 def test_addon_preflight_uses_general_checks_without_treating_addon_as_component(
     profile_path, monkeypatch
 ):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT)
     addon.preflight = lambda: ({"ENKI_GATEWAY_API_KEY": "key"}, "database")
     monkeypatch.setattr(addon, "_check_upload_migration", lambda: None)
     seen = []
@@ -282,7 +282,7 @@ def test_addon_preflight_uses_general_checks_without_treating_addon_as_component
         progress("preflight passed")
         return ["review DNS"]
 
-    monkeypatch.setattr("enkictl.addons.librechat.check_prerequisites", check)
+    monkeypatch.setattr("enkictl.components.librechat.check_prerequisites", check)
     monkeypatch.setattr(addon.installation, "conflicts", lambda: None)
     values, password, warnings = addon.check(lambda message: seen.append(message))
 
@@ -297,8 +297,8 @@ def test_addon_preflight_uses_general_checks_without_treating_addon_as_component
 def test_upload_migration_guard_accepts_managed_mount_and_rejects_unarchived_files(
     profile_path, monkeypatch
 ):
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: "")
-    addon = LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(profile_path, ROOT)
     existing = {
         "spec": {
             "template": {
@@ -317,17 +317,19 @@ def test_upload_migration_guard_accepts_managed_mount_and_rejects_unarchived_fil
         }
     }
     monkeypatch.setattr(
-        "enkictl.addons.librechat.Runner.get",
+        "enkictl.components.librechat.Runner.get",
         lambda _runner, *_args, **_kwargs: existing,
     )
     monkeypatch.setattr(
-        "enkictl.addons.librechat.Runner.kubectl",
+        "enkictl.components.librechat.Runner.kubectl",
         lambda *_args, **_kwargs: pytest.fail("managed uploads should not be inspected"),
     )
     addon._check_upload_migration()
 
     existing["spec"]["template"]["spec"]["volumes"] = []
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.kubectl", lambda *_args, **_kwargs: "3\n")
+    monkeypatch.setattr(
+        "enkictl.components.librechat.Runner.kubectl", lambda *_args, **_kwargs: "3\n"
+    )
     with pytest.raises(StackError, match="Existing uploads need migration"):
         addon._check_upload_migration()
 
@@ -345,8 +347,8 @@ def test_install_command_tracks_resources_and_persists_credentials(
         "spec:\n  template:\n    spec:\n      containers:\n        - name: rag-api\n"
         "          image: ignored\n"
     )
-    monkeypatch.setattr("enkictl.addons.librechat.Runner.render", lambda *_: rag)
-    addon = LibreChatAddon(profile_path, ROOT)
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: rag)
+    addon = LibreChatComponent(profile_path, ROOT)
     addon.deployment.resources["credentials"] = [
         resource(
             "Secret",
@@ -356,7 +358,7 @@ def test_install_command_tracks_resources_and_persists_credentials(
         )
     ]
     addon.installation.state["components"]["kserve"] = {"status": "installed"}
-    addon.installation.state["desired"] = {"components": [], "addons": []}
+    addon.installation.state["desired"] = {"components": []}
     addon.installation.save()
     before = addon.installation.path.read_text()
     addon.deployment.templates["librechat"] = []
@@ -364,7 +366,11 @@ def test_install_command_tracks_resources_and_persists_credentials(
         "ENKI_GATEWAY_API_KEY": "test-key",
         "REDIS_PASSWORD": "test-redis-password",
     }
-    monkeypatch.setitem(main.ADDONS, NAME, lambda **_: addon)
+    def factory(**_):
+        return addon
+
+    factory.dependencies = ()
+    monkeypatch.setitem(main.OPTIONAL_COMPONENTS, NAME, factory)
     monkeypatch.setattr(addon, "check", lambda **_: (values, "test-db-password", []))
     calls = []
     monkeypatch.setattr(addon.installation, "bind", lambda **_kwargs: calls.append("bind"))
@@ -395,21 +401,23 @@ def test_install_command_tracks_resources_and_persists_credentials(
 
     result = CliRunner().invoke(
         app,
-        ["addon", "install", NAME, "-p", str(profile_path), "--yes"]
+        ["component", "install", NAME, "-p", str(profile_path), "--yes"]
         + (["--dry-run"] if dry_run else []),
     )
 
     assert result.exit_code == 0, result.output
     saved = read_yaml(addon.installation.path)
-    assert saved["components"] == {"kserve": {"status": "installed"}}
-    assert saved["desired"] == {"components": [], "addons": []}
+    assert saved["components"]["kserve"] == {"status": "installed"}
+    if not dry_run:
+        assert saved["components"][NAME]["status"] == "installed"
+    assert saved["desired"] == {"components": []}
     assert main.local_inventory(profile_path, None).state == saved
-    listed = CliRunner().invoke(app, ["addon", "list", "-p", str(profile_path)])
+    listed = CliRunner().invoke(app, ["component", "list", "-p", str(profile_path)])
     assert listed.exit_code == 0, listed.output
     if dry_run:
         assert addon.installation.path.read_text() == before
-        assert saved["addons"] == {}
-        assert "  none" in listed.output
+        assert saved["components"] == {"kserve": {"status": "installed"}}
+        assert "kserve: installed" in listed.output
         assert calls == []
         return
 
@@ -429,8 +437,8 @@ def test_install_command_tracks_resources_and_persists_credentials(
     assert calls.index("apply:StatefulSet:librechat-redis-streams") < calls.index(redis_wait)
     assert calls.index(redis_wait) < calls.index("helm")
     assert calls.index("helm") < calls.index("apply:HTTPRoute:librechat")
-    assert addon.installation.state["addons"][NAME]["status"] == "installed"
-    assert saved["addons"][NAME]["status"] == "installed"
+    assert addon.installation.state["components"][NAME]["status"] == "installed"
+    assert saved["components"][NAME]["status"] == "installed"
     assert f"  {NAME}: installed\n" in listed.output
     assert "test-db-password" in (profile_path.parent / "secrets.yaml").read_text()
     assert "test-redis-password" in (profile_path.parent / "secrets.yaml").read_text()
@@ -461,9 +469,11 @@ def test_upload_archive_rejects_traversal_and_links(tmp_path):
 
 
 def test_unknown_addon_fails_before_profile_access():
-    result = CliRunner().invoke(app, ["addon", "install", "typo", "--profile", "/not/a/profile"])
+    result = CliRunner().invoke(
+        app, ["component", "install", "typo", "--profile", "/not/a/profile"]
+    )
     assert result.exit_code == 1
-    assert "Unknown addon: typo" in result.output
+    assert "Unknown component: typo" in result.output
 
 
 def test_addon_dry_run_never_installs(profile_path, monkeypatch):
@@ -472,6 +482,8 @@ def test_addon_dry_run_never_installs(profile_path, monkeypatch):
     calls = []
 
     class FakeAddon:
+        dependencies = ()
+
         def __init__(self, **_kwargs):
             self.config = type(
                 "ProfileConfig",
@@ -494,10 +506,10 @@ def test_addon_dry_run_never_installs(profile_path, monkeypatch):
         def install(self, *_args):
             calls.append("install")
 
-    monkeypatch.setattr(main, "ADDONS", {"librechat": FakeAddon})
+    monkeypatch.setattr(main, "OPTIONAL_COMPONENTS", {"librechat": FakeAddon})
     result = CliRunner().invoke(
         app,
-        ["addon", "install", "librechat", "-p", str(profile_path), "--dry-run"],
+        ["component", "install", "librechat", "-p", str(profile_path), "--dry-run"],
     )
 
     assert result.exit_code == 0, result.output
@@ -511,6 +523,8 @@ def test_addon_install_uses_inventory_selection(profile_path, monkeypatch):
     calls = []
 
     class FakeAddon:
+        dependencies = ()
+
         def __init__(self, **_kwargs):
             self.config = type(
                 "ProfileConfig",
@@ -533,24 +547,26 @@ def test_addon_install_uses_inventory_selection(profile_path, monkeypatch):
         def install(self, *_args):
             calls.append("install")
 
-    monkeypatch.setattr(main, "ADDONS", {"librechat": FakeAddon})
+    monkeypatch.setattr(main, "OPTIONAL_COMPONENTS", {"librechat": FakeAddon})
     monkeypatch.setattr(
         main,
         "local_inventory",
-        lambda *_: type("Inventory", (), {"state": {"desired": {"addons": ["librechat"]}}})(),
+        lambda *_: type("Inventory", (), {"state": {"desired": {"components": ["librechat"]}}})(),
     )
     result = CliRunner().invoke(
         app,
-        ["addon", "install", "-p", str(profile_path), "--dry-run"],
+        ["component", "install", "-p", str(profile_path), "--dry-run"],
     )
 
     assert result.exit_code == 0, result.output
-    assert "addon librechat" in result.output
+    assert "component librechat" in result.output
     assert "Dry run complete" in result.output
     assert calls == []
 
 
 def test_addon_help_lists_list_install_and_uninstall():
-    result = CliRunner().invoke(app, ["addon", "--help"])
+    result = CliRunner().invoke(app, ["component", "--help"])
+    root = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
     assert all(command in result.output for command in ("list", "install", "uninstall"))
+    assert "addon" not in root.output

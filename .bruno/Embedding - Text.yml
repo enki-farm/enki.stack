@@ -8,12 +8,12 @@ http:
   url: "{{AI_URL}}/v2/embed"
   headers:
     - name: x-embedding-model
-      value: bge-small-en-v1-5
+      value: bge-m3
   body:
     type: json
     data: |-
       {
-        "model": "bge-small-en-v1.5",
+        "model": "bge-m3",
         "texts": [
           "Hello world",
           "How are you?"

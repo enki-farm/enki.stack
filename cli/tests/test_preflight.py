@@ -166,7 +166,7 @@ def test_exact_cpu_capacity_threshold(deployment, cpu_request, passes):
             preflight(deployment)
 
 
-@pytest.mark.parametrize(("owner", "label"), [("auth", "auth"), ("addon:searxng", "addon-searxng")])
+@pytest.mark.parametrize(("owner", "label"), [("auth", "auth"), ("searxng", "searxng")])
 def test_owned_pods_are_not_double_counted(deployment, owner, label):
     deployment.acting = [owner]
     deployment.resources["auth"] = [
