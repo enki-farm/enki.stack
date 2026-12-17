@@ -1,0 +1,3 @@
+[submodule "farm"]
+	path = farm
+	url = git@github.com:enki-farm/farm.git
