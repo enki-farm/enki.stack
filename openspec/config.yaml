@@ -1,0 +1,38 @@
+schema: spec-driven
+
+context: |
+  This is the open-source base of enki.stack.
+
+  Scope:
+  - Only specify functionality implemented in this repository.
+  - Only specify public APIs and extension contracts.
+  - Do not assume private managed functionality exists.
+  - Do not document managed implementation details.
+  - Do not introduce dependencies on the managed farm submodule.
+
+  When proposing changes:
+  - Keep the open-source edition independently buildable.
+  - Prefer generic extension interfaces over product-specific integrations.
+  - Explicitly identify functionality outside the open-source scope.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
