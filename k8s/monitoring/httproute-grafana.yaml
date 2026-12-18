@@ -9,7 +9,7 @@ spec:
       namespace: envoy-ai-gateway-system
       # No sectionName: attach to HTTP during bootstrap and HTTPS after TLS setup.
   hostnames:
-    - grafana.zer0.garden
+    - grafana.your-domain.tld
   rules:
     - backendRefs:
         - name: grafana

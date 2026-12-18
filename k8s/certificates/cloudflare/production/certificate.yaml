@@ -9,5 +9,5 @@ spec:
     name: zer0-cloudflare-production
     kind: ClusterIssuer
   dnsNames:
-    - zer0.garden
-    - "*.zer0.garden"
+    - your-domain.tld
+    - "*.your-domain.tld"

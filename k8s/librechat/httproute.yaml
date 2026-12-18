@@ -9,7 +9,7 @@ spec:
       namespace: envoy-ai-gateway-system
       # No sectionName: attach to the shared HTTPS listener.
   hostnames:
-    - chat.zer0.garden
+    - chat.your-domain.tld
   rules:
     - backendRefs:
         - name: librechat-librechat

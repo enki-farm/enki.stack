@@ -12,13 +12,13 @@ spec:
       name: librechat-bundler-static
   oidc:
     provider:
-      issuer: https://auth.zer0.garden
-      authorizationEndpoint: https://auth.zer0.garden/auth
-      tokenEndpoint: https://auth.zer0.garden/token
+      issuer: https://auth.your-domain.tld
+      authorizationEndpoint: https://auth.your-domain.tld/auth
+      tokenEndpoint: https://auth.your-domain.tld/token
     clientID: bundler
     clientSecret:
       name: librechat-bundler-oidc
-    redirectURL: https://bundler.zer0.garden/oauth2/callback
+    redirectURL: https://bundler.your-domain.tld/oauth2/callback
     logoutPath: /logout
     scopes: [openid, email, profile, groups, offline_access]
     forwardIDToken:
@@ -26,7 +26,7 @@ spec:
     passThroughAuthHeader: false
     cookieConfig:
       sameSite: Lax
-    cookieDomain: bundler.zer0.garden
+    cookieDomain: bundler.your-domain.tld
     denyRedirect:
       headers:
         - name: X-Requested-With
@@ -35,10 +35,10 @@ spec:
   jwt:
     providers:
       - name: bundler-dex
-        issuer: https://auth.zer0.garden
+        issuer: https://auth.your-domain.tld
         audiences: [bundler]
         remoteJWKS:
-          uri: https://auth.zer0.garden/keys
+          uri: https://auth.your-domain.tld/keys
         extractFrom:
           headers:
             - name: X-Envoy-Bundler-ID-Token
@@ -64,7 +64,7 @@ spec:
     - name: envoy-ai-gateway-basic
       namespace: envoy-ai-gateway-system
       sectionName: https
-  hostnames: [bundler.zer0.garden]
+  hostnames: [bundler.your-domain.tld]
   rules:
     - filters:
         - type: RequestHeaderModifier
@@ -76,7 +76,7 @@ spec:
               - name: Cache-Control
                 value: private, no-store
               - name: Content-Security-Policy
-                value: "frame-ancestors https://chat.zer0.garden"
+                value: "frame-ancestors https://chat.your-domain.tld"
               - name: Referrer-Policy
                 value: no-referrer
       backendRefs:
@@ -92,7 +92,7 @@ spec:
     - name: envoy-ai-gateway-basic
       namespace: envoy-ai-gateway-system
       sectionName: https
-  hostnames: ["*.bundler.zer0.garden"]
+  hostnames: ["*.bundler.your-domain.tld"]
   rules:
     - filters:
         - type: RequestHeaderModifier
@@ -104,7 +104,7 @@ spec:
               - name: Cache-Control
                 value: private, no-store
               - name: Content-Security-Policy
-                value: "frame-ancestors https://chat.zer0.garden"
+                value: "frame-ancestors https://chat.your-domain.tld"
               - name: Referrer-Policy
                 value: no-referrer
       backendRefs:

@@ -11,11 +11,11 @@ agent runs; it is separate from the optional CodeAPI Redis.
 ## Prerequisites
 
 - `ai-gateway`, `kserve` and `auth` installed by `enkictl` using the same profile.
-- `auth.chat_group` or `auth.access_group` for the required Dex group.
+- `auth.chat_group` or `auth.access_group` for the required OIDC group.
 - SearXNG and Crawl4AI are installed automatically as component dependencies.
-- Independently installed [BGE model](../../models/embedding/README.md).
+- Independently installed [CPU BGE model](../../models/embedding/README.md).
 - Default storage class; this first version targets ARM64 DGX Spark.
-- Dex-only login is managed by the CLI.
+- Login uses managed Dex or a direct external OIDC provider.
 
 The API uses the unmodified upstream
 `registry.librechat.ai/librechat-ai/librechat-rag-api-dev-lite` image, pinned by
@@ -29,19 +29,19 @@ credential for an external provider. `RAG_CHECK_EMBEDDING_CTX_LENGTH=false`
 prevents OpenAI-specific tokenization of inputs for this local model.
 
 ```bash
-kubectl apply -k models/bge-embeddings
-kubectl wait -n inference --for=condition=Ready inferenceservice/bge-embeddings --timeout=15m
+enkictl model install embedding -p profiles/customer/profile.yaml
 enkictl component install librechat -p profiles/customer/profile.yaml --dry-run
 enkictl component install librechat -p profiles/customer/profile.yaml
 ```
 
 The component uses `chat.<domain>` and the AI Gateway URL derived from the selected
 profile. Existing resources or Helm releases not owned by that profile's CLI
-inventory are not adopted. The CLI configures Dex-only login, disabling local
+inventory are not adopted. The CLI configures OIDC login, disabling local
 login/registration and public shared links. Access requires `auth.chat_group`,
 falling back to `auth.access_group`. For older CLI deployments, reconcile
 `enkictl component install auth` with the same profile before reinstalling
-LibreChat to register its Dex client and callback.
+LibreChat to register its Dex client and callback. For external OIDC, register
+clients with the provider as described in the [authentication guide](../../docs/authentication.md#direct-external-oidc).
 `--namespace` applies to LibreChat resources; SearXNG and Crawl4AI retain their
 fixed namespaces and the embedding model always remains in `inference`.
 `--chart-version` selects another LibreChat chart version and
@@ -60,11 +60,11 @@ API to pick up ConfigMap or secret changes.
 ## Scheduled Chats
 
 Scheduled Chats are experimental and enabled for users who can access LibreChat
-through the configured Dex group. Defaults allow 10 schedules per user, require
+through the configured OIDC group. Defaults allow 10 schedules per user, require
 at least 60 minutes between runs, disable schedules after 5 consecutive
 failures, and admit up to 5 runs concurrently. MongoDB remains the durable
 default agent checkpointer; Redis Streams is configured separately with
-`USE_REDIS_STREAMS=true`. LibreChat v0.8.8 also requires `USE_REDIS=true` to
+`USE_REDIS_STREAMS=true`. LibreChat also requires `USE_REDIS=true` to
 initialize the shared Redis client, which enables Redis-backed caching and
 session storage. The Redis instance is authenticated, reachable only from
 LibreChat pods through NetworkPolicy, and persisted on one profile-storage PVC using AOF.
@@ -106,7 +106,7 @@ neither falls back to CodeSandbox's public preview service. Mermaid renders
 directly in LibreChat. This is not a fully offline setup: React dependencies,
 fonts and Tailwind may still need public CDNs.
 
-Both routes share an Envoy OIDC/JWT policy using a separate Dex client `bundler`,
+Both routes share an Envoy OIDC/JWT policy using a separate OIDC client `bundler`,
 callback `https://bundler.<domain>/oauth2/callback`, and the same required group as
 LibreChat (`auth.chat_group`, falling back to `auth.access_group`). Access defaults
 to deny; the JWT audience and group must match. Tokens are stripped before
@@ -119,7 +119,7 @@ Before upgrading an older installation:
 1. Configure DNS for `bundler.<domain>` and `*.bundler.<domain>` to reach the
    shared HTTPS Gateway. A tunnel must forward these hostnames unchanged and
    must not cache authenticated bundler responses.
-2. Reconcile certificates and Dex with the same profile:
+2. Reconcile certificates and auth with the same profile:
 
    ```bash
    enkictl component install certificates auth -p profiles/customer/profile.yaml
@@ -131,7 +131,7 @@ Before upgrading an older installation:
    `*.<domain>` wildcard does not cover nested preview hosts. Preflight rejects
    the old certificate or a missing bundler client with upgrade guidance.
    For self-signed TLS, trust the reissued certificate on client machines.
-3. Open `https://bundler.<domain>` in a **top-level tab** and complete Dex login.
+3. Open `https://bundler.<domain>` in a **top-level tab** and complete provider login.
    The blank sandbox or sandbox-ID error after login is normal without an
    embedding editor. Return to LibreChat and reload previews. Repeat this step
    if the bundler session expires; identity-provider login inside an iframe
@@ -145,12 +145,12 @@ The installer tracks the bundler resources and credentials in the component
 inventory, waits for the Deployment and both protected routes, and requires
 policy acceptance before upgrading LibreChat. Uninstall removes the workload,
 routes and policy through that inventory; normal secret-retention rules apply.
-The stable Dex identity remains owned by `auth`.
+In Dex mode, the stable client identity remains owned by `auth`.
 
 Before publishing, verify a member can log in and preview both a React artifact
 and an HTML/SVG/Markdown artifact. In browser network tools, ensure previews use
 the configured bundler hosts rather than CodeSandbox preview hosts. Verify an
-anonymous request is redirected to Dex (or denied), a nonmember is denied, and
+anonymous request is redirected to the provider (or denied), a nonmember is denied, and
 forged token headers do not bypass authentication on either route. These
 interactive checks require a deployed Gateway, DNS and an identity-provider
 session; manifest/unit tests cannot establish them.
@@ -190,7 +190,7 @@ write files onto hosts. If the profile is missing, CodeAPI installation must
 not proceed.
 
 The sandbox uses direct NsJail (`kvmEnabled=false`), has networking disabled,
-and shares the host kernel. Access remains limited to the configured Dex chat
+and shares the host kernel. Access remains limited to the configured OIDC chat
 group; this is for trusted users only, not public or untrusted execution. JWTs
 are minted per LibreChat user. Programmatic tool calling, background execution
 and stateful sessions remain disabled. CodeAPI has no public route, and its API

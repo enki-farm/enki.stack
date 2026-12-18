@@ -5,23 +5,23 @@ Zot is an authenticated OCI registry managed by the `zot` component.
 The registry stores data in the `zot/zot-data` PVC and serves the `models/**`
 repository namespace. The `publisher` account can read, create and update repositories
 under `models/**`. The `kserve` account is read-only. Anonymous access is
-rejected, and registry credentials are separate from Dex/browser authentication.
+rejected, and registry credentials are separate from browser authentication.
 
 ## Browser UI
 
-Visit `https://zot-ui.<domain>` and sign in with Dex. The gateway requires the
-Dex `groups` claim to contain `auth.zot_group`, or `auth.access_group` when
-`zot_group` is empty. Configure the exact group emitted by the connector (for
+Visit `https://zot-ui.<domain>` and sign in with the configured OIDC provider.
+The gateway requires the `groups` claim to contain `auth.zot_group`, or
+`auth.access_group` when `zot_group` is empty. Configure the exact group emitted by the provider (for
 example, `enki-farm:core`). Zot also applies a read-only group policy for
 `models/**`; upload artifacts using the `publisher` OCI account, not the UI.
 The gateway and Zot each maintain a session, so an initial visit may involve
-two Dex redirects.
+two provider redirects.
 
 The UI hostname must resolve to the gateway and clients must trust its TLS
 certificate. Self-signed installations distribute the platform trust bundle
-to Zot and Envoy; TLS verification remains enabled. Zot discovers Dex when
-starting, so Dex and its HTTPS endpoint must be reachable for Zot to start,
-including when serving OCI clients.
+to Zot and Envoy when using Dex; external providers must be system-trusted.
+TLS verification remains enabled. Zot discovers the OIDC provider when starting,
+so its HTTPS endpoint must be reachable even when serving OCI clients.
 
 ## Endpoints
 
@@ -43,7 +43,7 @@ zot.<domain>
 ```
 
 For example, with the local profile, the registry is
-`https://zot.zer0.garden`. DNS must resolve from the client, the gateway route
+`https://zot.your-domain.tld`. DNS must resolve from the client, the gateway route
 must be accepted, and the client must trust the TLS certificate. KServe pulls
 use this hostname so node container runtimes can validate TLS without custom
 insecure-registry or private-CA configuration.
@@ -74,7 +74,7 @@ To log in from a workstation without printing the password, pipe the Secret
 value directly to Docker:
 
 ```bash
-DOMAIN=zer0.garden
+DOMAIN=your-domain.tld
 kubectl --context spark -n zot get secret zot-auth \
   -o jsonpath='{.data.publisher-password}' |
   python3 -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode())' |
@@ -92,12 +92,12 @@ Docker and other OCI clients use normal registry references. The authenticated
 `publisher` account can push only under `models/**`:
 
 ```bash
-docker tag my-image:latest zot.zer0.garden/models/my-image:v1
-docker push zot.zer0.garden/models/my-image:v1
-docker pull zot.zer0.garden/models/my-image:v1
+docker tag my-image:latest zot.your-domain.tld/models/my-image:v1
+docker push zot.your-domain.tld/models/my-image:v1
+docker pull zot.your-domain.tld/models/my-image:v1
 ```
 
-Replace `zer0.garden` with the profile's domain. A `kserve` login can pull from
+Replace `your-domain.tld` with the profile's domain. A `kserve` login can pull from
 `models/**` but cannot push. Other repositories are not granted by the current
 access policy.
 
@@ -108,7 +108,7 @@ spec:
   predictor:
     serviceAccountName: zot-model-puller
     model:
-      storageUri: oci://zot.zer0.garden/models/my-image@sha256:REPLACE_WITH_DIGEST
+      storageUri: oci://zot.your-domain.tld/models/my-image@sha256:REPLACE_WITH_DIGEST
 ```
 
 Use an immutable manifest digest for model serving. The Zot component provisions
@@ -122,7 +122,8 @@ writer account is renamed to `publisher` while retaining its existing password;
 OCI clients using the old username must log in again. Pull-only `kserve`
 credentials and the registry PVC are unchanged.
 
-Reconcile `auth` first so Dex registers the UI callbacks, then reconcile Zot:
+Reconcile `auth` first, then reconcile Zot. In Dex mode this registers the UI
+callbacks; in external mode register them with the provider:
 
 ```bash
 enkictl component install auth -p profiles/customer/profile.yaml

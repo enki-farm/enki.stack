@@ -12,7 +12,6 @@ sidecars and init containers. Requests are scheduler reservations, not measured
 consumption; limits are ceilings, not reservations. The initial budgets are
 conservative service budgets, not load-tested capacity requirements. Existing
 budgets, including inference GPU allocations, are preserved.
-
 Use the Kubernetes Views dashboards to compare usage with requests/limits.
 `container_memory_working_set_bytes` is not the same as host used memory: host
 services, the kernel, caches and (on DGX Spark) shared CPU/GPU memory also consume

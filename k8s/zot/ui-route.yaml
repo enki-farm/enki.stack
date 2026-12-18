@@ -9,20 +9,20 @@ spec:
       name: zot-ui
   oidc:
     provider:
-      issuer: https://auth.zer0.garden
-      authorizationEndpoint: https://auth.zer0.garden/auth
-      tokenEndpoint: https://auth.zer0.garden/token
+      issuer: https://auth.your-domain.tld
+      authorizationEndpoint: https://auth.your-domain.tld/auth
+      tokenEndpoint: https://auth.your-domain.tld/token
     clientID: zot
     clientSecret:
       name: zot-ui-auth
-    redirectURL: https://zot-ui.zer0.garden/oauth2/callback
+    redirectURL: https://zot-ui.your-domain.tld/oauth2/callback
     scopes: [openid, email, profile, groups, offline_access]
     forwardIDToken:
       header: X-Envoy-Zot-ID-Token
     passThroughAuthHeader: false
     cookieConfig:
       sameSite: Lax
-    cookieDomain: zot-ui.zer0.garden
+    cookieDomain: zot-ui.your-domain.tld
     denyRedirect:
       headers:
         - name: X-Requested-With
@@ -31,10 +31,10 @@ spec:
   jwt:
     providers:
       - name: zot-dex
-        issuer: https://auth.zer0.garden
+        issuer: https://auth.your-domain.tld
         audiences: [zot]
         remoteJWKS:
-          uri: https://auth.zer0.garden/keys
+          uri: https://auth.your-domain.tld/keys
         extractFrom:
           headers:
             - name: X-Envoy-Zot-ID-Token
@@ -60,7 +60,7 @@ spec:
     - name: envoy-ai-gateway-basic
       namespace: envoy-ai-gateway-system
       sectionName: https
-  hostnames: [zot-ui.zer0.garden]
+  hostnames: [zot-ui.your-domain.tld]
   rules:
     - filters:
         - type: RequestHeaderModifier

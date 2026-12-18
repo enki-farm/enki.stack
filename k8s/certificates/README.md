@@ -16,15 +16,17 @@ This directory issues a publicly trusted Let's Encrypt certificate for the
 shared Envoy Gateway. Choose **one** DNS provider overlay: Cloudflare or Azure
 DNS. Both issue the same SANs into the same Gateway-namespace Secret, so do not
 apply both providers to one cluster.
+Examples use `your-domain.tld`; replace it with a DNS zone you control before
+applying the manual overlays.
 
 The existing cert-manager installation (v1.21.1) is included in both platform
 overlays. The Gateway serves HTTPS only, so configure its TLS Secret before
-relying on Gateway traffic. Public `zer0.garden` deployments can use either DNS
+relying on Gateway traffic. Public `your-domain.tld` deployments can use either DNS
 provider flow below.
 
 ## Certificate And Gateway
 
-The wildcard Certificate includes `zer0.garden` and `*.zer0.garden`; this covers
+The wildcard Certificate includes `your-domain.tld` and `*.your-domain.tld`; this covers
 the apex and one-level names such as `auth`, `chat`, `grafana` and `ai`. Both
 provider overlays target `envoy-ai-gateway-system/zer0-garden-wildcard-tls`.
 The certificate is consumed by Envoy, not mounted into application Pods.
@@ -67,11 +69,11 @@ namespace; if your certificate uses another Secret name, update
 
 ## Cloudflare DNS
 
-Create a Cloudflare API Token scoped to the `zer0.garden` zone with only:
+Create a Cloudflare API Token scoped to the `your-domain.tld` zone with only:
 
 - `Zone / DNS / Edit`
 - `Zone / Zone / Read`
-- Zone Resources: `Include / Specific zone / zer0.garden`
+- Zone Resources: `Include / Specific zone / your-domain.tld`
 
 Create the credential in cert-manager's cluster-resource namespace (this
 installation uses `cert-manager`) without putting the token in Git:
@@ -88,15 +90,14 @@ unset CLOUDFLARE_API_TOKEN
 If your shell or process inspection policy exposes command arguments, use your
 cluster's external-secret manager instead of `--from-literal`. Keep the Secret
 out of checked-in manifests and grant access only to cluster administrators and
-cert-manager. The solver selects only the `zer0.garden` DNS zone.
+cert-manager. The solver selects only the `your-domain.tld` DNS zone.
 
 ## Azure DNS
 
-The DNS zone must be an Azure DNS zone for `zer0.garden`; domain registration
+The DNS zone must be an Azure DNS zone for `your-domain.tld`; domain registration
 with Azure alone is not sufficient. Create a dedicated service principal for
 cert-manager and grant it **DNS Zone Contributor scoped to that DNS zone only**.
-The checked-in Azure solver uses service-principal credentials so the manifests
-also work on non-AKS Kubernetes.
+The checked-in Azure solver uses service-principal credentials.
 
 Create `azure-dns01` in cert-manager's cluster-resource namespace with key
 `client-secret`. Do this using an external-secret system where available; never
@@ -115,11 +116,8 @@ In the selected staging and production `clusterissuer.yaml`, replace
 `CHANGE_ME@example.com`, `CHANGE_ME_DNS_RESOURCE_GROUP`,
 `CHANGE_ME_SUBSCRIPTION_ID`, `CHANGE_ME_TENANT_ID`, and
 `CHANGE_ME_SERVICE_PRINCIPAL_CLIENT_ID`. Ensure `hostedZoneName` is the Azure
-DNS zone apex (`zer0.garden`). The client secret remains only in the Kubernetes
-Secret. Workload Identity can avoid a stored client secret on AKS, but requires
-AKS OIDC/Workload Identity enablement, a federated credential for the cert-manager
-service account, and the cert-manager pod label; configure and verify those
-cluster prerequisites before changing the issuer to managed identity.
+DNS zone apex (`your-domain.tld`). The client secret remains only in the Kubernetes
+Secret.
 
 ## Troubleshooting And Renewal
 
@@ -149,13 +147,13 @@ by normal clients; do not point the production Tunnel origin at the staging cert
 After the Gateway's production HTTPS listener is programmed, configure
 Cloudflared's origin service to use HTTPS port 443. With a wildcard-only
 certificate, configure the TLS origin server name to a covered hostname, such as
-`auth.zer0.garden`; this is only SNI/certificate validation. Preserve the original
+`auth.your-domain.tld`; this is only SNI/certificate validation. Preserve the original
 HTTP `Host` header so Gateway routing continues to select `chat`, `grafana`,
 `ai` or `auth`. Keep origin TLS verification enabled; do not use
 `noTLSVerify: true` as a workaround. Cloudflared configuration is maintained in
 the separate infrastructure repository, not by this stack.
 
-Verify `chat.zer0.garden` and `auth.zer0.garden` over the Tunnel and directly
+Verify `chat.your-domain.tld` and `auth.your-domain.tld` over the Tunnel and directly
 from the LAN before relying on the secure OIDC session cookie. Configure split
 DNS for LAN clients and make sure they trust the certificate chain.
 

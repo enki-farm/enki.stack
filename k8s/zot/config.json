@@ -7,7 +7,7 @@
   "http": {
     "address": "0.0.0.0",
     "port": "8080",
-    "externalUrl": "https://zot-ui.zer0.garden",
+    "externalUrl": "https://zot-ui.your-domain.tld",
     "writeTimeout": "30m",
     "auth": {
       "htpasswd": {
@@ -19,7 +19,7 @@
         "providers": {
           "oidc": {
             "name": "Dex",
-            "issuer": "https://auth.zer0.garden",
+            "issuer": "https://auth.your-domain.tld",
             "credentialsFile": "/ui-auth/openid.json",
             "scopes": ["openid", "profile", "email", "groups"]
           }

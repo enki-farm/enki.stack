@@ -13,10 +13,6 @@ certificate solvers, ownership and recovery.
 - `local-path` storage for persistent components and LoadBalancer support.
 - DNS/network access to the shared HTTPS gateway, and chart/image network access.
 
-Provisioning belongs in the separate
-[infrastructure guide](../enki.infra/docs/setup-dgx-spark.md).
-Replace this staging link with the infrastructure repository URL after extraction.
-
 ## Configure and install
 
 ```bash
@@ -29,7 +25,8 @@ enkictl install -p profiles/spark/profile.yaml
 
 Select platform `dgx-spark`. GPU mode `operator` uses the pinned NVIDIA operator
 with `driver.enabled=false`, managing the toolkit/device plugin/DCGM rather than
-replacing DGX OS's driver. Select `existing` to leave GPU management external.
+replacing DGX OS's driver. Select `existing` to leave GPU management external,
+or `none` for a CPU-only installation.
 
 Full-core installation includes certificates, AI Gateway, Dex, monitoring,
 optional GPU Operator, KServe and [Zot](../k8s/zot/README.md). It does not
@@ -103,7 +100,7 @@ one-off test therefore does not rule out older stuck reads. Three scrapes with
 The [DGX Spark monitoring values](../helm/monitoring/values-kube-prometheus-stack-dgx-spark.yaml)
 disable only `cpufreq` with `--no-collector.cpufreq`, preserving the chart's
 filesystem exclusions. CPU-frequency metrics are unavailable; CPU-time and
-usage metrics remain enabled. The AKS configuration is unchanged.
+usage metrics remain enabled.
 
 Reconcile monitoring to apply the setting and roll node-exporter, clearing the
 stuck requests:
@@ -120,12 +117,12 @@ delays saturation; restarting without disabling the collector can recur.
 
 ## Models and upgrades
 
-Install [the default model](../models/default/README.md) separately, adapting its
-hostnames/storage to your deployment. Model routes and the implemented
-[machine-access policy](authentication.md#machine-access-gateway-api-keys)
-are installed separately from the core CLI with `kubectl apply -k models`
-and the selected model packages. Usage rate-limiting remains manual
-and outside component installation; see
+Install [the default model](../models/default/README.md) separately with
+`enkictl model install default`; the CPU embedding model can be installed with
+`enkictl model install embedding`. See [model setup](cli.md#models) for
+credentials and shared storage. The `ai-gateway` component installs the
+Redis-backed rate-limit service, while per-route budgets remain opt-in model
+configuration; see
 [the limiter notes](../k8s/ai-gateway-ratelimit/README.md).
 
 Pins live in [helm/platform.yaml](../helm/platform.yaml). Bump one upstream chart

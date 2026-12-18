@@ -9,7 +9,7 @@ spec:
   gatewayClassName: envoy-ai-gateway-basic
   listeners:
     - name: https
-      hostname: "*.zer0.garden"
+      hostname: "*.your-domain.tld"
       protocol: HTTPS
       port: 443
       tls:

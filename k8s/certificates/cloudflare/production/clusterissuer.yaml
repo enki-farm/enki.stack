@@ -16,4 +16,4 @@ spec:
               key: api-token
         selector:
           dnsZones:
-            - zer0.garden
+            - your-domain.tld

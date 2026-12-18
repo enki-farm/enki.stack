@@ -6,10 +6,9 @@ with `kubectl apply -k`; LibreChat, SearXNG and Crawl4AI are managed by
 
 ## Optional public access
 
-Cloudflared is managed separately in
-[enki.infra](../enki.infra/docs/cloudflared.md), not installed by the stack.
-Replace this staging link with the final infrastructure repository URL after
-extraction. The following is optional integration guidance for an existing tunnel.
+Cloudflared is optional and is not installed by the stack. The following
+instructions describe publishing Gateway routes through an existing tunnel.
+Replace `your-domain.tld` with the profile's domain before using these examples.
 
 ### Configure Cloudflare published routes
 
@@ -36,13 +35,13 @@ kubectl -n envoy-gateway-system get svc -o wide
 
 In the Cloudflare dashboard, a single wildcard public hostname covers both
 applications — Cloudflare forwards the original `Host` header by default, so
-the Kubernetes routes can distinguish `ai.zer0.garden` from
-`chat.zer0.garden` behind the same tunnel route:
+the Kubernetes routes can distinguish `ai.your-domain.tld` from
+`chat.your-domain.tld` behind the same tunnel route:
 
 1. Open **Zero Trust > Networks > Tunnels** and select the existing tunnel.
-2. Open **Public Hostnames** and add `*.zer0.garden`.
+2. Open **Public Hostnames** and add `*.your-domain.tld`.
 3. Set the service type to **HTTPS** on port 443, set the TLS origin server
-  name to `chat.zer0.garden`, keep certificate verification enabled, and
+  name to `chat.your-domain.tld`, keep certificate verification enabled, and
   preserve the original HTTP `Host` header. The Gateway TLS Secret must be
   configured before the tunnel can serve traffic.
 4. Confirm the wildcard DNS record is proxied through Cloudflare. Cloudflare may
@@ -64,14 +63,14 @@ Verify the tunnel and routes:
 ```bash
 kubectl -n cloudflare get pods -l pod=cloudflared
 kubectl -n cloudflare logs deploy/cloudflared-deployment --tail=50
-dig +short ai.zer0.garden
-dig +short chat.zer0.garden
-curl -I https://chat.zer0.garden
-curl -i https://ai.zer0.garden/v1/models
+dig +short ai.your-domain.tld
+dig +short chat.your-domain.tld
+curl -I https://chat.your-domain.tld
+curl -i https://ai.your-domain.tld/v1/models
 ```
 
-The AI route is scoped to `ai.zer0.garden`, and the LibreChat UI route is
-scoped to `chat.zer0.garden`; both must retain their original Host header.
+The AI route is scoped to `ai.your-domain.tld`, and the LibreChat UI route is
+scoped to `chat.your-domain.tld`; both must retain their original Host header.
 
 ---
 
@@ -94,7 +93,7 @@ kubectl -n comfyui port-forward svc/comfyui 8188:80
 
 Purpose: run LibreChat via the official Helm chart
 (`oci://ghcr.io/librechat-ai/librechat-chart/librechat`), using the enki AI
-Gateway (`https://ai.zer0.garden/v1`, model `default`) as its only LLM endpoint.
+Gateway (`https://ai.your-domain.tld/v1`, model `default`) as its only LLM endpoint.
 The default OpenAI endpoint is disabled (`ENDPOINTS=custom,agents`).
 
 [k8s/librechat/values.yaml](librechat/values.yaml) is a copy of the
@@ -170,7 +169,8 @@ GHCR package is private. The service exposes an OpenAI-compatible API internally
 on port 80 and forwards allowed prompts directly to the `safe-qwen` KServe
 predictor. Its input regex rail rejects the case-insensitive whole word
 `Dilbert`. Apply the corresponding model and AgentRouter route separately with
-`kubectl apply -k models/safe-qwen` after the DGX Spark overlay is deployed.
+an independently maintained model package after the DGX Spark overlay is deployed;
+the safe-qwen model package is not included in the supported models.
 
 ---
 
@@ -188,7 +188,7 @@ web search can use it as its Firecrawl scraper. Not exposed publicly:
 
 [config/config.yml](crawl4ai/config/config.yml) is a pinned copy of the upstream
 v0.9.2 server config (it replaces the image default); it sets the LLM provider
-to `openai/default` (via `LLM_BASE_URL=https://ai.zer0.garden/v1`) and caps
+to `openai/default` (via `LLM_BASE_URL=https://ai.your-domain.tld/v1`) and caps
 concurrent pages at 8. Crawl4AI's own SSRF guard blocks private and cluster
 addresses; the NetworkPolicy additionally limits egress to the public internet
 and ingress to the `librechat` namespace (only if the CNI enforces policies).
@@ -257,7 +257,8 @@ Uninstall LibreChat before removing its dependencies.
 ## Quick reference
 
 ```bash
-kubectl apply -k models/default
+enkictl model install default -p profiles/customer/profile.yaml
+enkictl model install embedding -p profiles/customer/profile.yaml
 enkictl component install searxng -p profiles/customer/profile.yaml
 enkictl component install crawl4ai -p profiles/customer/profile.yaml
 enkictl component install librechat -p profiles/customer/profile.yaml
@@ -268,7 +269,8 @@ enkictl component install librechat -p profiles/customer/profile.yaml
 After installing the Envoy Gateway and AI Gateway controllers:
 
 ```bash
-kubectl apply -k models/default
+enkictl model install default -p profiles/customer/profile.yaml
+enkictl model install embedding -p profiles/customer/profile.yaml
 ```
 
 Install LibreChat through `enkictl component install librechat` after `ai-gateway`,
@@ -278,4 +280,4 @@ automatically before LibreChat if needed.
 If using an externally managed tunnel, configure its published hostnames using
 the optional integration steps above. Tunnel installation is not a stack step.
 
-Use the `kubectl apply -k` command from the repository root unless you are working directly inside the workload directory.
+Use the model commands with the same profile as the rest of the stack.

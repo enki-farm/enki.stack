@@ -117,7 +117,7 @@ spec:
     - name: envoy-ai-gateway-basic
       namespace: envoy-ai-gateway-system
       sectionName: https
-  hostnames: [zot.zer0.garden]
+  hostnames: [zot.your-domain.tld]
   rules:
     - matches:
         - path:

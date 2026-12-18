@@ -9,5 +9,5 @@ spec:
     name: zer0-azure-staging
     kind: ClusterIssuer
   dnsNames:
-    - zer0.garden
-    - "*.zer0.garden"
+    - your-domain.tld
+    - "*.your-domain.tld"

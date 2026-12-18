@@ -1,3 +1,0 @@
-persistence:
-  storageClassName: managed-csi
-  size: 20Gi

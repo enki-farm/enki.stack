@@ -1,5 +1,5 @@
-# Copy of the upstream values.yaml from oci://ghcr.io/librechat-ai/librechat-chart/librechat
-# (chart 2.0.17, app v0.8.8), customised for enki.stack. Refresh with:
+# Values customised for oci://ghcr.io/librechat-ai/librechat-chart/librechat
+# (chart 3.2.4, app v0.8.9). Compare upstream defaults with:
 #   helm show values oci://ghcr.io/librechat-ai/librechat-chart/librechat --version <ver>
 
 replicaCount: 1
@@ -36,8 +36,8 @@ librechat:
     # If omitted, LibreChat generates temporary values in .env.temp when the container filesystem is persistent.
     # Set Config Params here
     # ENV_NAME: env-value
-    DOMAIN_CLIENT: "https://chat.zer0.garden"
-    DOMAIN_SERVER: "https://chat.zer0.garden"
+    DOMAIN_CLIENT: "https://chat.your-domain.tld"
+    DOMAIN_SERVER: "https://chat.your-domain.tld"
     # Only expose the enki AI Gateway (custom endpoint) and agents; hides the default OpenAI/Anthropic/etc. endpoints.
     ENDPOINTS: "custom,agents"
     NO_INDEX: "true"
@@ -48,16 +48,16 @@ librechat:
     FIRECRAWL_API_URL: "http://crawl4ai.crawl4ai.svc.cluster.local:3002"
     FIRECRAWL_VERSION: "v2"
     RAG_API_URL: "http://librechat-rag-api:8000"
-    SANDPACK_BUNDLER_URL: "https://bundler.zer0.garden"
-    SANDPACK_STATIC_BUNDLER_URL: "https://preview.bundler.zer0.garden"
-    CSP_FRAME_SRC_EXTRA: "https://bundler.zer0.garden https://*.bundler.zer0.garden"
+    SANDPACK_BUNDLER_URL: "https://bundler.your-domain.tld"
+    SANDPACK_STATIC_BUNDLER_URL: "https://preview.bundler.your-domain.tld"
+    CSP_FRAME_SRC_EXTRA: "https://bundler.your-domain.tld https://*.bundler.your-domain.tld"
 
   existingSecretName: "librechat-credentials-env"
   
   # For adding a custom config yaml-file you can set the contents in this var. See https://www.librechat.ai/docs/configuration/librechat_yaml/example
   # API tokens come from the librechat-credentials-env Secret managed by enkictl component.
   configYamlContent: |
-    version: 1.3.17
+    version: 1.3.19
     cache: true
     interface:
       schedules:
@@ -93,7 +93,7 @@ librechat:
       custom:
         - name: "Enki Gateway"
           apiKey: "${ENKI_GATEWAY_API_KEY}"
-          baseURL: "https://ai.zer0.garden/v1"
+          baseURL: "https://ai.your-domain.tld/v1"
           models:
             default: ["default"]
             fetch: true
@@ -288,7 +288,7 @@ livenessProbe:
     port: 3080
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readyz
     port: 3080
 
 # Additional init containers on the output Deployment definition.
