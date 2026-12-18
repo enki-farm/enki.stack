@@ -64,11 +64,23 @@ def test_invalid_domains(config, domain):
         Profile.model_validate(data)
 
 
-def test_invalid_aks_gpu(config):
+def test_only_dgx_spark_is_supported(config):
     data = config.profile.model_dump()
-    data["platform"] = "aks"
-    with pytest.raises(ValidationError, match="existing GPU"):
+    data["platform"] = "unsupported"
+    with pytest.raises(ValidationError):
         Profile.model_validate(data)
+
+
+def test_dgx_spark_storage_class(config):
+    assert config.profile.storage_class == "local-path"
+
+
+def test_tempo_defaults_enabled_and_can_be_disabled(config):
+    data = config.profile.model_dump()
+    assert Profile.model_validate(data).tempo is True
+
+    data["tempo"] = False
+    assert Profile.model_validate(data).tempo is False
 
 
 def test_missing_secret_and_permissions(profile_path):
@@ -146,6 +158,81 @@ def test_init_self_signed_conditional_prompts(profile_path):
     }
 
 
+def test_init_external_oidc_skips_connector_and_keeps_secrets_private(profile_path):
+    result = CliRunner().invoke(
+        app,
+        ["init", "-p", str(profile_path)],
+        input="\n".join(
+            [
+                "y",
+                "dgx-spark",
+                "test-only-never-contact",
+                "operator",
+                "monitoring,zot,librechat",
+                "platform.internal",
+                "self-signed",
+                "external",
+                "https://idp.customer.test/tenant",
+                "https://idp.customer.test/authorize",
+                "https://idp.customer.test/token",
+                "https://idp.customer.test/userinfo",
+                "https://idp.customer.test/jwks",
+                "openid profile email groups",
+                "grafana-id",
+                "grafana-private",
+                "zot-id",
+                "zot-private",
+                "chat-id",
+                "chat-private",
+                "bundler-id",
+                "bundler-private",
+                "",
+                "",
+                "test:users",
+                "",
+                "save",
+                "",
+            ]
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert "Dex connector YAML file" not in result.output
+    assert "Connector value" not in result.output
+    assert "grafana-private" not in result.output
+    auth = read_yaml(profile_path)["auth"]
+    assert auth["mode"] == "external"
+    assert auth["external"]["clients"] == {
+        "grafana": "grafana-id",
+        "zot": "zot-id",
+        "librechat": "chat-id",
+        "bundler": "bundler-id",
+    }
+    assert read_yaml(profile_path.parent / "secrets.yaml")["external_oidc"]["bundler"] == (
+        "bundler-private"
+    )
+    assert "https://zot-ui.platform.internal/zot/auth/callback/oidc" in result.output
+    assert Configuration(profile_path, targets=["monitoring", "zot"]).references == set()
+
+
+def test_external_oidc_requires_https_and_client_secrets(external_profile_path):
+    profile = read_yaml(external_profile_path)
+    profile["auth"]["external"]["jwks_uri"] = "http://insecure.test/jwks"
+    with pytest.raises(ValidationError, match="HTTPS URL"):
+        Profile.model_validate(profile)
+    secrets = read_yaml(external_profile_path.parent / "secrets.yaml")
+    del secrets["external_oidc"]["zot"]
+    private_write(external_profile_path.parent / "secrets.yaml", dump(secrets))
+    with pytest.raises(StackError, match="client ID and secret for zot"):
+        Configuration(external_profile_path, targets=["zot"]).validate()
+
+
+def test_none_is_not_an_authentication_mode(profile_path):
+    profile = read_yaml(profile_path)
+    profile["auth"]["mode"] = "none"
+    with pytest.raises(ValidationError):
+        Profile.model_validate(profile)
+
+
 def test_init_review_can_switch_solver(profile_path):
     result = CliRunner().invoke(
         app,
@@ -186,19 +273,31 @@ def test_init_review_can_switch_solver(profile_path):
     assert "Azure client secret" not in result.output
 
 
-def test_init_aks_defaults_to_components_without_gpu_operator(tmp_path):
+def test_init_can_use_existing_gpu_management(tmp_path):
     profile = tmp_path / "profile.yaml"
     result = CliRunner().invoke(
         app,
         ["init", "-p", str(profile)],
-        input="aks\naks-context\nnone\nsave\n",
+        input="dgx-spark\ncloud-context\nexisting\nnone\nsave\n",
     )
 
     assert result.exit_code == 0, result.output
-    assert "GPU management" not in result.output
+    assert "GPU management" in result.output
     inventory = read_yaml(tmp_path / "inventory.yaml")
     assert inventory["desired"] == {"components": []}
     assert read_yaml(profile)["gpu"] == "existing"
+    assert read_yaml(profile)["platform"] == "dgx-spark"
+
+
+def test_init_supports_no_gpu(tmp_path):
+    profile = tmp_path / "profile.yaml"
+    result = CliRunner().invoke(
+        app,
+        ["init", "-p", str(profile)],
+        input="dgx-spark\ncloud-context\nnone\nnone\nsave\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert read_yaml(profile)["gpu"] == "none"
 
 
 def test_init_defaults_to_all_supported_components(tmp_path, monkeypatch):

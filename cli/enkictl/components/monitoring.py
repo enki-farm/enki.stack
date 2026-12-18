@@ -19,14 +19,39 @@ def compose(d: Deployment) -> None:
     d.overrides["grafana"] = d.template(
         "k8s/dex/templates/grafana-values.yaml", {**d.tokens(), "GRAFANA_ROLE_PATH": roles}
     )[0]
+    if p.auth.external:
+        provider = p.auth.external
+        oauth = d.overrides["grafana"]["grafana.ini"]["auth.generic_oauth"]
+        oauth.update(
+            name="OpenID Connect",
+            client_id=provider.clients["grafana"],
+            scopes=provider.scopes,
+            auth_url=provider.authorization_endpoint,
+            token_url=provider.token_endpoint,
+            api_url=provider.userinfo_endpoint,
+            use_refresh_token="offline_access" in provider.scopes.split(),
+        )
     d.overrides["kube-prometheus-stack"] = {
         "prometheusOperator": {"admissionWebhooks": {"certManager": {"enabled": True}}},
     }
+    plugin_provisioning = d.load("k8s/monitoring/grafana-plugin-provisioning.yaml")[0]
+    d.resources["monitoring"].append(plugin_provisioning)
     d.resources["content"] = [
-        doc for doc in d.load("k8s/monitoring", True) if doc["kind"] != "HTTPRoute"
+        doc
+        for doc in d.load("k8s/monitoring", True)
+        if doc["kind"] != "HTTPRoute"
+        and not (
+            doc["kind"] == "ConfigMap"
+            and doc["metadata"]["name"] == "grafana-plugin-provisioning"
+        )
     ]
+    if p.gpu == "none":
+        d.resources["content"] = [
+            doc
+            for doc in d.resources["content"]
+            if doc["metadata"]["name"] not in {"nvidia-process-exporter", "gpu-operator-dcgm"}
+        ]
     d.resources["content"] += d.template("k8s/dex/templates/grafana-route.yaml", d.tokens())
-    d.resources["content"] += d.load("k8s/monitoring/grafana-plugin-provisioning.yaml")
     d.resources["content"] += d.load("k8s/monitoring/dashboards", True)
     if p.tls.mode == "self-signed":
         d.overrides["enki-trust-reloader"] = {
@@ -50,9 +75,10 @@ def compose(d: Deployment) -> None:
                 "readOnly": True,
             },
         ]
-        d.overrides["grafana"]["grafana.ini"]["auth.generic_oauth"]["tls_client_ca"] = (
-            "/etc/enki-trust/ca.crt"
-        )
+        if not p.auth.external:
+            d.overrides["grafana"]["grafana.ini"]["auth.generic_oauth"]["tls_client_ca"] = (
+                "/etc/enki-trust/ca.crt"
+            )
         d.overrides["grafana"]["annotations"] = {
             "configmap.reloader.stakater.com/reload": "enki-platform-trust",
         }
@@ -60,8 +86,14 @@ def compose(d: Deployment) -> None:
 
 def credentials(d: Deployment) -> list[Secret]:
     generated = d.config.secrets.generated
+    auth = d.profile.auth
+    grafana_secret = (
+        d.config.secrets.external_oidc["grafana"]
+        if auth and auth.external
+        else generated["grafana"]
+    )
     return [
-        Secret("observability", "oidc-credentials", {"client-secret": generated["grafana"]}),
+        Secret("observability", "oidc-credentials", {"client-secret": grafana_secret}),
         Secret(
             "observability",
             "grafana-admin",

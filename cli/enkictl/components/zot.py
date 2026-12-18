@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import bcrypt
 
+from enkictl.components.auth import configure_external_policy
 from enkictl.components.base import Component, Secret
 from enkictl.config import StackError
 
@@ -30,7 +31,12 @@ def compose(d: Deployment) -> None:
     config = next(doc for doc in d.resources["zot"] if doc["kind"] == "ConfigMap")
     zot_config = json.loads(config["data"]["config.json"])
     zot_config["http"]["externalUrl"] = p.origin("zot-ui")
-    zot_config["http"]["auth"]["openid"]["providers"]["oidc"]["issuer"] = p.origin("auth")
+    provider = p.auth.external
+    oidc = zot_config["http"]["auth"]["openid"]["providers"]["oidc"]
+    oidc["issuer"] = provider.issuer if provider else p.origin("auth")
+    if provider:
+        oidc["name"] = "OpenID Connect"
+        oidc["scopes"] = provider.scopes.split()
     zot_config["http"]["accessControl"]["repositories"]["models/**"]["policies"][2]["groups"] = [
         group
     ]
@@ -41,7 +47,9 @@ def compose(d: Deployment) -> None:
     ] = hashlib.sha256(config["data"]["config.json"].encode()).hexdigest()
     policy = next(doc for doc in d.resources["zot"] if doc["kind"] == "SecurityPolicy")
     policy["spec"]["authorization"]["rules"][0]["principal"]["jwt"]["claims"][0]["values"] = [group]
-    if p.tls.mode == "self-signed":
+    if provider:
+        configure_external_policy(policy, provider, "zot")
+    if p.tls.mode == "self-signed" and not provider:
         d.resources["zot"].append(
             d.resource(
                 "Backend",
@@ -77,6 +85,9 @@ def compose(d: Deployment) -> None:
 
 def credentials(d: Deployment) -> list[Secret]:
     generated = d.config.secrets.generated
+    provider = d.profile.auth.external if d.profile.auth else None
+    client_id = provider.clients["zot"] if provider else "zot"
+    client_secret = d.config.secrets.external_oidc["zot"] if provider else generated["zot"]
     result = [
         Secret(
             "zot",
@@ -97,8 +108,8 @@ def credentials(d: Deployment) -> list[Secret]:
             "zot",
             "zot-ui-auth",
             {
-                "client-secret": generated["zot"],
-                "openid.json": json.dumps({"clientid": "zot", "clientsecret": generated["zot"]}),
+                "client-secret": client_secret,
+                "openid.json": json.dumps({"clientid": client_id, "clientsecret": client_secret}),
                 "session.json": json.dumps(session_keys(generated["zot-session"])),
             },
         ),
@@ -145,7 +156,9 @@ def preflight(installation) -> None:
             generated["zot-session"] = key
         except (KeyError, ValueError, TypeError):
             raise StackError("Existing Zot UI session credential is missing or invalid") from None
-    if "auth" not in installation.deployment.acting:
+    if "auth" not in installation.deployment.acting and not (
+        installation.config.profile.auth and installation.config.profile.auth.external
+    ):
         dex = installation.runner.get("configmap", "dex-config", "dex")
         clients = (
             installation.deployment.documents(dex["data"]["config.yaml"])[0].get(

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from enkictl.config import Configuration, dump, private_write
+from enkictl.config import Configuration, dump, private_write, read_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,3 +59,27 @@ def profile_path(tmp_path):
 @pytest.fixture
 def config(profile_path):
     return Configuration(profile_path)
+
+
+@pytest.fixture
+def external_profile_path(profile_path):
+    profile = read_yaml(profile_path)
+    profile["auth"]["mode"] = "external"
+    profile["auth"]["external"] = {
+        "issuer": "https://idp.customer.test/tenant",
+        "authorization_endpoint": "https://login.customer.test/authorize",
+        "token_endpoint": "https://login.customer.test/token",
+        "userinfo_endpoint": "https://login.customer.test/userinfo",
+        "jwks_uri": "https://login.customer.test/jwks",
+        "scopes": "openid profile email groups",
+        "clients": {
+            name: f"customer-{name}" for name in ("grafana", "zot", "librechat", "bundler")
+        },
+    }
+    private_write(profile_path, dump(profile))
+    secrets = read_yaml(profile_path.parent / "secrets.yaml")
+    secrets["external_oidc"] = {
+        name: f"secret-{name}" for name in ("grafana", "zot", "librechat", "bundler")
+    }
+    private_write(profile_path.parent / "secrets.yaml", dump(secrets))
+    return profile_path

@@ -6,13 +6,93 @@ from pathlib import Path
 
 import pytest
 
-from enkictl.config import Profile, dump
+from enkictl.config import Configuration, Profile, dump
 from enkictl.postrender import LABEL, mark
 from enkictl.postrender import main as postrender
 from enkictl.render import Deployment, documents, resource
 from enkictl.tools import Runner
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    ("gpu", "expected"), [("none", False), ("existing", True), ("operator", True)]
+)
+def test_gpu_mode_controls_gpu_monitoring_resources(config, gpu, expected):
+    config.profile.gpu = gpu
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["monitoring"])
+    deployment.compose()
+    names = {doc["metadata"]["name"] for doc in deployment.resources["content"]}
+    assert ("nvidia-process-exporter" in names) is expected
+    assert ("gpu-operator-dcgm" in names) is expected
+    assert "dashboard-nvidia-dcgm-exporter" in names
+
+
+def test_tempo_can_be_disabled_by_profile(config):
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["monitoring"])
+    assert any(release.name == "tempo" for release in deployment.releases)
+
+    config.profile.tempo = False
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["monitoring"])
+    assert all(release.name != "tempo" for release in deployment.releases)
+
+
+def test_monitoring_plugin_configmap_is_in_helm_phase(config):
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["monitoring"])
+    deployment.compose()
+
+    assert any(
+        doc["kind"] == "ConfigMap"
+        and doc["metadata"]["name"] == "grafana-plugin-provisioning"
+        for doc in deployment.resources["monitoring"]
+    )
+    assert not any(
+        doc["kind"] == "ConfigMap"
+        and doc["metadata"]["name"] == "grafana-plugin-provisioning"
+        for doc in deployment.resources["content"]
+    )
+
+
+def test_external_oidc_renders_authenticated_consumers_without_dex(external_profile_path):
+    config = Configuration(external_profile_path, targets=["monitoring", "zot"])
+    config.validate()
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["monitoring", "zot"])
+    deployment.compose()
+
+    assert [doc["metadata"]["name"] for doc in deployment.resources["auth"]] == [
+        "external-oidc-provider"
+    ]
+    grafana = deployment.overrides["grafana"]["grafana.ini"]["auth.generic_oauth"]
+    assert grafana["client_id"] == "customer-grafana"
+    assert grafana["auth_url"] == "https://login.customer.test/authorize"
+    assert grafana["token_url"] == "https://login.customer.test/token"
+    assert grafana["api_url"] == "https://login.customer.test/userinfo"
+    assert grafana["role_attribute_strict"] is True
+    assert "tls_client_ca" not in grafana
+    policy = next(doc for doc in deployment.resources["zot"] if doc["kind"] == "SecurityPolicy")
+    assert policy["spec"]["oidc"]["clientID"] == "customer-zot"
+    assert policy["spec"]["oidc"]["provider"]["issuer"] == "https://idp.customer.test/tenant"
+    jwt = policy["spec"]["jwt"]["providers"][0]
+    assert jwt["audiences"] == ["customer-zot"]
+    assert jwt["remoteJWKS"]["uri"] == "https://login.customer.test/jwks"
+    assert policy["spec"]["authorization"]["defaultAction"] == "Deny"
+    assert not any(doc["kind"] == "Backend" for doc in deployment.resources["zot"])
+    from enkictl.components import monitoring, zot
+
+    config.secrets.generated.update(
+        {
+            "grafana-admin": "admin",
+            "zot-publisher": "publisher",
+            "zot-kserve": "pull",
+            "zot-session": "session",
+        }
+    )
+    assert monitoring.credentials(deployment)[0].values["client-secret"] == "secret-grafana"
+    zot_secret = zot.credentials(deployment)[1].values
+    assert json.loads(zot_secret["openid.json"]) == {
+        "clientid": "customer-zot",
+        "clientsecret": "secret-zot",
+    }
 
 
 def test_kserve_composes_kitops_storage_container(config):
@@ -25,6 +105,52 @@ def test_kserve_composes_kitops_storage_container(config):
     assert kitops["kind"] == "ClusterStorageContainer"
     assert kitops["spec"]["container"]["name"] == "storage-initializer"
     assert kitops["spec"]["supportedUriFormats"] == [{"prefix": "kit://"}]
+
+
+def test_ai_gateway_composes_rate_limit_backend(config):
+    from enkictl.components.ai_gateway import COMPONENT
+
+    deployment = Deployment(config, ROOT, Runner(config.profile.context), ["ai-gateway"])
+    deployment.compose()
+
+    redis = next(
+        doc
+        for doc in deployment.resources["gateway-controller"]
+        if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "redis"
+    )
+    assert redis["metadata"]["namespace"] == "ai-gateway-ratelimit"
+    assert (
+        redis["spec"]["volumeClaimTemplates"][0]["spec"]["storageClassName"]
+        == config.profile.storage_class
+    )
+    assert COMPONENT.storage
+    assert "ai-gateway-ratelimit" in COMPONENT.namespaces
+    assert any(
+        doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "redis-ingress"
+        for doc in deployment.resources["gateway-controller"]
+    )
+
+
+def test_ai_gateway_waits_for_rate_limit_deployment():
+    from enkictl.components.ai_gateway import ready
+
+    calls = []
+
+    class FakeRunner:
+        def kubectl(self, *args):
+            calls.append(args)
+
+    ready(type("InstallationStub", (), {"runner": FakeRunner()})(), "gateway-controller")
+    assert calls == [
+        (
+            "rollout",
+            "status",
+            "deployment/envoy-ratelimit",
+            "-n",
+            "envoy-gateway-system",
+            "--timeout=300s",
+        )
+    ]
 
 
 def test_zot_explicit_group_overrides_fallback(config):
@@ -135,11 +261,10 @@ def test_postrenderer_excludes_only_selected_crds(monkeypatch, capsys, excluded)
     ]
 
 
-@pytest.mark.parametrize("platform", ["dgx-spark", "aks"])
 @pytest.mark.parametrize("mode", ["self-signed", "azure", "cloudflare"])
-def test_real_kustomize_composition(config, platform, mode):
+def test_real_kustomize_composition(config, mode):
     data = config.profile.model_dump()
-    data.update(platform=platform, gpu="operator" if platform == "dgx-spark" else "existing")
+    data.update(platform="dgx-spark", gpu="operator")
     if mode != "self-signed":
         data["tls"] = {
             "mode": mode,
@@ -157,7 +282,7 @@ def test_real_kustomize_composition(config, platform, mode):
     deployment = Deployment(config, ROOT, Runner(config.profile.context))
     deployment.compose()
     text = dump(deployment.resources)
-    assert "zer0.garden" not in text
+    assert "your-domain.tld" not in text
     assert "enki-farm:core" not in text
     assert "@DEX_" not in text
     assert "never-print-me" not in text

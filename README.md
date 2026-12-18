@@ -4,9 +4,8 @@
 > reached a stable release candidate. Features, interfaces, and deployment
 > workflows may change substantially.
 
-Open-source AI stack baseline. Primary target: a single **NVIDIA DGX Spark**
-running **DGX OS** with an existing Kubernetes cluster as an all-in-one AI box.
-AKS remains supported for production / larger, multi-node deployments.
+Open-source, full AI stack for a single **NVIDIA DGX Spark** running **DGX OS**
+and Kubernetes.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
@@ -16,7 +15,8 @@ pinned core Helm charts; it is not a resolved SBOM for a deployed release.
 
 ## Features
 
-enki.stack is an open-source AI stack baseline that delivers a production-ready, Kubernetes-native platform for AI model serving, management, and consumption. It targets a single NVIDIA DGX Spark as an all-in-one AI box, with AKS support for larger multi-node deployments.
+enki.stack provides a complete, Kubernetes-native stack for serving, managing,
+and consuming AI models on an NVIDIA DGX Spark.
 
 - **AI Gateway** — Envoy AI Gateway (Agent Router) with rate limiting, session grouping, and OpenTelemetry GenAI tracing for full prompt/response observability
 - **Model Serving** — KServe LLMInferenceService with vLLM runtime, HuggingFace pull-through, and direct OCI/Zot artifact storage
@@ -26,7 +26,7 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 - **GPU Management** — NVIDIA GPU Operator managing toolkit, device plugin, and DCGM exporter on DGX OS
 - **Chat & RAG** — Optional LibreChat component with Crawl4AI integration and CPU-only embeddings
 - **Security** — Nemo Guardrails, usage-based rate limiting, network policies, and authenticated OCI storage
-- **Multi-platform Deployment** — Single-command deployment for DGX Spark (k3s) and AKS profiles with platform-specific overlays
+- **DGX Spark Deployment** — Install and manage the complete stack through one profile-driven CLI
 
 ## Current implementation
 
@@ -38,9 +38,8 @@ enki.stack is an open-source AI stack baseline that delivers a production-ready,
 - Gateway HTTPS is the only supported ingress path. Configure a TLS Secret for the shared Gateway; for public `your.domain` hosts, use [Cloudflare/Azure DNS-01 certificates](k8s/certificates/README.md).
 - AI Gateway routing enabled by default
 - Authenticated Zot OCI storage and KServe integration: [Zot setup](k8s/zot/README.md).
-- AKS stack profile: `k8s/overlays/aks`
 
-Cluster provisioning and Cloudflared are separate from the stack.
+Cluster provisioning is separate from the stack.
 
 ## Prerequisites
 
@@ -53,17 +52,17 @@ The superseded core shell installers have been removed.
 - Working kubeconfig/current context and permissions to install cluster-scoped CRDs/controllers
 - Python 3.12+, `kubectl` and Helm 3/4; standalone `kustomize` is optional, with `kubectl kustomize` as fallback
 - Network access for Helm charts and container images
-- Storage and LoadBalancer support matching the selected profile: `local-path` for DGX Spark, `managed-csi` for AKS
+- `local-path` storage and LoadBalancer support
 - Compatible GPU nodes/host drivers for inference; DGX Spark uses the pre-installed DGX OS driver
 - Configured Dex identity provider and HTTPS app origins: follow [authentication setup](docs/authentication.md) before deployment
 
 Deployment uses the profile's explicit context and does not modify kubeconfig. It can run
-remotely; neither root access to the host nor Azure CLI is required. Existing
+remotely and does not require root access to the host. Existing
 controllers using the same namespaces, releases or CRDs need review before install.
 
 ## Quick start (DGX Spark)
 
-For a fresh CLI-owned platform:
+For a fresh DGX Spark setup managed by the CLI:
 
 ```bash
 python -m pip install -e .
@@ -73,15 +72,15 @@ enkictl install --profile profiles/spark/profile.yaml --dry-run
 enkictl install --profile profiles/spark/profile.yaml
 ```
 
-The recommended setup is to install all platform components supported by your
-platform; the init wizard selects them all by default. Applications remain
+The init wizard selects all core components by default; applications remain
 opt-in. Top-level `install` installs the profile's saved component selection
 and dependencies. Top-level `uninstall` removes all recorded components for
 that profile, preserving data unless `--purge` is requested.
 
 See the [CLI guide](docs/cli.md) for profiles, local secrets, certificate solvers,
-preflight, safe uninstall/purge and AKS. Models are installed separately; optional
-apps can be selected during init or installed individually. Existing
+preflight and safe uninstall/purge. Models are installed separately with
+`enkictl model`; see [model setup](docs/cli.md#models). Optional apps can be
+selected during init or installed individually. Existing
 bash-installed resources are not automatically adopted.
 
 Install or remove individual components with the same profile:
@@ -94,20 +93,10 @@ enkictl component uninstall kserve -p profiles/spark/profile.yaml --dry-run
 
 Missing dependencies are included and previewed. Named removal leaves dependencies
 installed and refuses removal while managed dependents remain. For existing GPU
-management, set `gpu: existing`. Existing generated JSON inventories are migrated
+management, set `gpu: existing`; for no GPUs, set `gpu: none`. Existing generated JSON inventories are migrated
 to the profile's `inventory.yaml` on the next write.
 
 For detailed setup steps, see [docs/setup-dgx-spark.md](docs/setup-dgx-spark.md).
-
-## Production / larger deployments (AKS)
-
-```bash
-enkictl init -p profiles/aks/profile.yaml
-enkictl install -p profiles/aks/profile.yaml --dry-run
-enkictl install -p profiles/aks/profile.yaml
-```
-
-For detailed setup steps, see [docs/setup-aks-kserve.md](docs/setup-aks-kserve.md).
 
 See the [project roadmap](ROADMAP.md) for planned work and priorities.
 
@@ -131,9 +120,9 @@ enkictl component install ai-gateway -p profiles/spark/profile.yaml
 
 The component pins AgentRouter v1.2.0, Envoy Gateway v1.9.2 and the
 security-patched Envoy Proxy v1.39.3. It updates Gateway API v1.6.1 experimental
-CRDs and Envoy extension CRDs before upgrading controllers. For an opt-in
-usage-limit assets, see [the limiter notes](k8s/ai-gateway-ratelimit/README.md).
-Rate-limiting is not configured by the core component installer.
+CRDs and Envoy extension CRDs before upgrading controllers. It also installs
+the fail-closed Redis-backed rate-limit service. Per-route budgets are not
+configured by default; see [the limiter notes](k8s/ai-gateway-ratelimit/README.md).
 
 ### Install KServe
 

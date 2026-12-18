@@ -8,11 +8,22 @@ from enkictl.components.base import Component, Secret
 from enkictl.config import dump
 
 if TYPE_CHECKING:
+    from enkictl.config import ExternalOIDC
     from enkictl.render import Deployment
 
 
 def compose(d: Deployment) -> None:
     p = d.profile
+    if p.auth and p.auth.external:
+        d.resources["auth"] = [
+            d.resource(
+                "ConfigMap",
+                "external-oidc-provider",
+                d.gateway_namespace,
+                data={"provider.yaml": dump(p.auth.external.model_dump())},
+            )
+        ]
+        return
     d.resources["auth"] = d.load("k8s/dex", True)
     next(doc for doc in d.resources["auth"] if doc["kind"] == "PersistentVolumeClaim")["spec"][
         "storageClassName"
@@ -50,6 +61,8 @@ def compose(d: Deployment) -> None:
 
 
 def credentials(d: Deployment) -> list[Secret]:
+    if d.profile.auth and d.profile.auth.external:
+        return []
     generated = d.config.secrets.generated
     return [
         Secret(
@@ -64,6 +77,21 @@ def credentials(d: Deployment) -> list[Secret]:
             },
         )
     ]
+
+
+def configure_external_policy(policy: dict, provider: ExternalOIDC, client: str) -> None:
+    oidc = policy["spec"]["oidc"]
+    oidc["provider"].update(
+        issuer=provider.issuer,
+        authorizationEndpoint=provider.authorization_endpoint,
+        tokenEndpoint=provider.token_endpoint,
+    )
+    oidc["clientID"] = provider.clients[client]
+    oidc["scopes"] = provider.scopes.split()
+    jwt = policy["spec"]["jwt"]["providers"][0]
+    jwt["issuer"] = provider.issuer
+    jwt["audiences"] = [provider.clients[client]]
+    jwt["remoteJWKS"]["uri"] = provider.jwks_uri
 
 
 COMPONENT = Component(

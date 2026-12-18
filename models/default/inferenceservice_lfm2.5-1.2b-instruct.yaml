@@ -7,7 +7,7 @@ spec:
   predictor:
     containers:
       - name: kserve-container
-        image: vllm/vllm-openai:latest
+        image: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
         env:
           - name: HF_HOME
             value: /models/huggingface
@@ -16,6 +16,12 @@ spec:
         args:
           - serve
           - LiquidAI/LFM2.5-1.2B-instruct
+          - --revision
+          - b9d816ab510f9a28dca37cb182e9da8b0226e13c
+          - --tokenizer-revision
+          - b9d816ab510f9a28dca37cb182e9da8b0226e13c
+          - --code-revision
+          - b9d816ab510f9a28dca37cb182e9da8b0226e13c
           - --trust-remote-code
           - --served-model-name
           - fast

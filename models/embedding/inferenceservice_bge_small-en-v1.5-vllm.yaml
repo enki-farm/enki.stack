@@ -1,7 +1,7 @@
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:
-  name: bge-small-en-v1-5
+  name: bge-embeddings
   annotations:
     serving.kserve.io/deploymentMode: Standard
     networking.kserve.io/visibility: cluster-local
@@ -13,7 +13,7 @@ spec:
       kubernetes.io/arch: arm64
     containers:
       - name: kserve-container
-        image: vllm/vllm-openai-cpu:latest
+        image: vllm/vllm-openai-cpu:v0.31.0-arm64@sha256:045fb648a61cfcd32d4b9ca5d0c391013afadae0178d2e23ac292597f2f64036
         command: [vllm]
         args:
           - serve
@@ -21,7 +21,7 @@ spec:
           - --revision
           - 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
           - --served-model-name
-          - bge-small-en-v1-5
+          - embedding
           - --runner
           - pooling
           - --dtype
@@ -85,15 +85,3 @@ spec:
         emptyDir:
           medium: Memory
           sizeLimit: 512Mi
----
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: Backend
-metadata:
-  name: bge-small-en-v1-5-predictor
-  namespace: inference
-spec:
-  type: Endpoints
-  endpoints:
-    - fqdn:
-        hostname: bge-small-en-v1-5-predictor.inference.svc.cluster.local
-        port: 80

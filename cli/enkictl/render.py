@@ -84,6 +84,7 @@ class Deployment:
             Release(**item)
             for item in read_yaml(root / "helm/platform.yaml")["releases"]
             if item["component"] in self.components
+            and (item["name"] != "tempo" or self.profile.tempo)
             and not (
                 item["name"] in {"trust-manager", "enki-trust-reloader"}
                 and (self.profile.tls is None or self.profile.tls.mode != "self-signed")
@@ -109,7 +110,7 @@ class Deployment:
             return [self.transform(child) for child in value]
         if isinstance(value, str):
             if self.profile.domain:
-                value = value.replace("zer0.garden", self.profile.domain)
+                value = value.replace("your-domain.tld", self.profile.domain)
             return value
         return value
 

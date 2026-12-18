@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from enkictl.checks import certificate
 from enkictl.checks import preflight as check_prerequisites
+from enkictl.components.auth import configure_external_policy
 from enkictl.config import Configuration, StackError
 from enkictl.lifecycle import Installation
 from enkictl.render import GW_NS, TLS_NAME, Deployment, Release, documents, resource
@@ -27,7 +28,7 @@ OWNER = NAME
 NAMESPACE = "librechat"
 RELEASE = "librechat"
 CHART = "oci://ghcr.io/librechat-ai/librechat-chart/librechat"
-CHART_VERSION = "2.0.17"
+CHART_VERSION = "3.2.4"
 RAG_IMAGE = (
     "registry.librechat.ai/librechat-ai/librechat-rag-api-dev-lite"
     "@sha256:a62ce2221b43a9bb57fa6cb733e7047c80132960272c33d5704028f3071a1251"
@@ -165,8 +166,113 @@ def _replace_domain(value: object, domain: str) -> object:
     if isinstance(value, list):
         return [_replace_domain(child, domain) for child in value]
     if isinstance(value, str):
-        return value.replace("zer0.garden", domain)
+        return value.replace("your-domain.tld", domain)
     return value
+
+
+def openid_environment(
+    issuer: str, client_id: str, scope: str, required_claim: str, required_value: str
+) -> dict[str, str]:
+    return {
+        "ALLOW_EMAIL_LOGIN": "false",
+        "ALLOW_EMAIL_LOGIN_OVERRIDE": "false",
+        "ALLOW_REGISTRATION": "false",
+        "ALLOW_SOCIAL_LOGIN": "true",
+        "ALLOW_SOCIAL_REGISTRATION": "true",
+        "ALLOW_SHARED_LINKS_PUBLIC": "false",
+        "OPENID_CLIENT_ID": client_id,
+        "OPENID_ISSUER": issuer,
+        "OPENID_CALLBACK_URL": "/oauth/openid/callback",
+        "OPENID_SCOPE": scope,
+        "OPENID_USE_PKCE": "true",
+        "OPENID_GENERATE_NONCE": "true",
+        "OPENID_AUTO_REDIRECT": "true",
+        "OPENID_REQUIRED_ROLE": required_value,
+        "OPENID_REQUIRED_ROLE_TOKEN_KIND": "id",
+        "OPENID_REQUIRED_ROLE_PARAMETER_PATH": required_claim,
+        "OPENID_REUSE_TOKENS": "false",
+    }
+
+
+def render_librechat_support(
+    runner: Runner, root: Path, namespace: str, storage_class: str, rag_image: str
+) -> list[dict]:
+    """Render one instance's RAG and Redis resources, without applying them."""
+    if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", namespace) or len(namespace) > 63:
+        raise StackError("Invalid component namespace")
+    content = documents(runner.render(root / "k8s/librechat/rag"))
+    redis_streams = documents((root / "k8s/librechat/redis-streams.yaml").read_text())
+    for doc in redis_streams:
+        if doc["kind"] == "StatefulSet":
+            for claim in doc["spec"]["volumeClaimTemplates"]:
+                claim["spec"]["storageClassName"] = storage_class
+    content.extend(redis_streams)
+    for doc in content:
+        metadata = doc.setdefault("metadata", {})
+        if metadata.get("namespace", namespace) != namespace:
+            raise StackError(
+                f"LibreChat support resource has a different namespace: {metadata['name']}"
+            )
+        metadata["namespace"] = namespace
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "librechat-rag-api":
+            doc["spec"]["template"]["spec"]["containers"][0]["image"] = rag_image
+    return content
+
+
+def configure_librechat_values(
+    values: dict,
+    *,
+    namespace: str,
+    chat_origin: str,
+    bundler_origin: str,
+    preview_origin: str,
+    preview_frame_source: str,
+    issuer: str,
+    client_id: str,
+    scope: str,
+    required_claim: str,
+    required_value: str,
+    with_code_interpreter: bool = False,
+) -> None:
+    """Set one instance's chat, bundler, Redis, CodeAPI and OIDC Helm values."""
+    values["global"]["librechat"]["existingSecretName"] = CHAT_SECRET
+    values["librechat"]["existingSecretName"] = CHAT_SECRET
+    env = values["librechat"]["configEnv"]
+    env.update(
+        {
+            "DOMAIN_CLIENT": chat_origin,
+            "DOMAIN_SERVER": chat_origin,
+            "RAG_API_URL": "http://librechat-rag-api:8000",
+            "USE_REDIS": "true",
+            "USE_REDIS_STREAMS": "true",
+            "REDIS_URI": f"redis://{REDIS_STREAMS_SERVICE}.{namespace}.svc.cluster.local:6379",
+            "SANDPACK_BUNDLER_URL": bundler_origin,
+            "SANDPACK_STATIC_BUNDLER_URL": preview_origin,
+            "CSP_FRAME_SRC_EXTRA": f"{bundler_origin} {preview_frame_source}",
+            **openid_environment(issuer, client_id, scope, required_claim, required_value),
+        }
+    )
+    if with_code_interpreter:
+        env.update(
+            {
+                "LIBRECHAT_CODE_BASEURL": (
+                    f"http://{CODEAPI_RELEASE}-api.{namespace}.svc.cluster.local:3112"
+                ),
+                "CODEAPI_AUTH_PROVIDER": "librechat-jwt",
+                "CODEAPI_JWT_ALGORITHM": "EdDSA",
+                "CODEAPI_JWT_KID": CODEAPI_JWT_KID,
+                "CODEAPI_JWT_ISSUER": "librechat",
+                "CODEAPI_JWT_AUDIENCE": "codeapi",
+                "CODEAPI_JWT_TTL_SECONDS": "300",
+                "CODEAPI_JWT_MINT_CACHE_SECONDS": "30",
+                "CODEAPI_JWT_SINGLE_TENANT_ID": "legacy",
+            }
+        )
+    config = yaml.safe_load(values["librechat"]["configYamlContent"])
+    config.setdefault("registration", {})["socialLogins"] = ["openid"]
+    if with_code_interpreter:
+        config.setdefault("interface", {})["runCode"] = True
+    values["librechat"]["configYamlContent"] = yaml.safe_dump(config, sort_keys=False)
 
 
 def _validate_archive(path: Path) -> None:
@@ -209,8 +315,6 @@ class LibreChatComponent:
 
         self.config = Configuration(profile, load_connector=False, targets=[])
         self.config.validate()
-        if self.config.profile.platform != "dgx-spark":
-            raise StackError("LibreChat component currently supports only dgx-spark")
         if not self.config.profile.domain or not self.config.profile.tls:
             raise StackError("LibreChat component requires profile domain and tls configuration")
         auth = self.config.profile.auth
@@ -219,6 +323,8 @@ class LibreChatComponent:
                 "LibreChat requires auth.chat_group or auth.access_group for Dex access"
             )
         self.chat_group = auth.chat_group or auth.access_group
+        if auth.external:
+            self.config.validate_external_clients({"librechat", "bundler"})
         self.root = root.resolve()
         self.namespace = namespace
         self.uploads_archive = uploads_archive.resolve() if uploads_archive else None
@@ -238,21 +344,9 @@ class LibreChatComponent:
     def _configure(self) -> None:
         p = self.config.profile
         assert p.domain and p.tls
-        rendered_rag = self.runner.render(self.root / "k8s/librechat/rag")
-        self.deployment.resources["content"] = documents(rendered_rag)
-        redis_streams = documents(
-            (self.root / "k8s/librechat/redis-streams.yaml").read_text()
+        self.deployment.resources["content"] = render_librechat_support(
+            self.runner, self.root, self.namespace, p.storage_class, self.rag_image
         )
-        for doc in redis_streams:
-            doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
-            if doc["kind"] == "StatefulSet":
-                for claim in doc["spec"]["volumeClaimTemplates"]:
-                    claim["spec"]["storageClassName"] = p.storage_class
-        self.deployment.resources["content"].extend(redis_streams)
-        for doc in self.deployment.resources["content"]:
-            doc.setdefault("metadata", {}).setdefault("namespace", self.namespace)
-            if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "librechat-rag-api":
-                doc["spec"]["template"]["spec"]["containers"][0]["image"] = self.rag_image
         bundler = documents((self.root / "k8s/librechat/bundler.yaml").read_text())
         config = next(doc for doc in bundler if doc["kind"] == "ConfigMap")
         workload = next(doc for doc in bundler if doc["kind"] == "Deployment")
@@ -264,13 +358,16 @@ class LibreChatComponent:
         bundler_routes = documents(
             (self.root / "k8s/librechat/bundler-route.yaml")
             .read_text()
-            .replace("zer0.garden", p.domain)
+            .replace("your-domain.tld", p.domain)
         )
         policy = next(doc for doc in bundler_routes if doc["kind"] == "SecurityPolicy")
         policy["spec"]["authorization"]["rules"][0]["principal"]["jwt"]["claims"][0]["values"] = [
             self.chat_group
         ]
-        if p.tls.mode == "self-signed":
+        provider = p.auth.external if p.auth else None
+        if provider:
+            configure_external_policy(policy, provider, "bundler")
+        if p.tls.mode == "self-signed" and not provider:
             bundler.append(
                 resource(
                     "Backend",
@@ -307,57 +404,21 @@ class LibreChatComponent:
 
         values = yaml.safe_load((self.root / "k8s/librechat/values.yaml").read_text())
         values = _replace_domain(values, p.domain)
-        values["global"]["librechat"]["existingSecretName"] = CHAT_SECRET
-        values["librechat"]["existingSecretName"] = CHAT_SECRET
-        values["librechat"]["configEnv"].update(
-            {
-                "DOMAIN_CLIENT": f"https://chat.{p.domain}",
-                "DOMAIN_SERVER": f"https://chat.{p.domain}",
-                "RAG_API_URL": "http://librechat-rag-api:8000",
-                # v0.8.8 only initializes its shared ioredis client when USE_REDIS is enabled.
-                "USE_REDIS": "true",
-                "USE_REDIS_STREAMS": "true",
-                "REDIS_URI": (
-                    f"redis://{REDIS_STREAMS_SERVICE}.{self.namespace}.svc.cluster.local:6379"
-                ),
-                "SANDPACK_BUNDLER_URL": p.origin("bundler"),
-                "SANDPACK_STATIC_BUNDLER_URL": f"https://preview.bundler.{p.domain}",
-                "CSP_FRAME_SRC_EXTRA": f"{p.origin('bundler')} https://*.bundler.{p.domain}",
-                "ALLOW_EMAIL_LOGIN": "false",
-                "ALLOW_EMAIL_LOGIN_OVERRIDE": "false",
-                "ALLOW_REGISTRATION": "false",
-                "ALLOW_SOCIAL_LOGIN": "true",
-                "ALLOW_SOCIAL_REGISTRATION": "true",
-                "ALLOW_SHARED_LINKS_PUBLIC": "false",
-                "OPENID_CLIENT_ID": "librechat",
-                "OPENID_ISSUER": p.origin("auth"),
-                "OPENID_CALLBACK_URL": "/oauth/openid/callback",
-                "OPENID_SCOPE": "openid profile email groups offline_access",
-                "OPENID_USE_PKCE": "true",
-                "OPENID_GENERATE_NONCE": "true",
-                "OPENID_AUTO_REDIRECT": "true",
-                "OPENID_REQUIRED_ROLE": self.chat_group,
-                "OPENID_REQUIRED_ROLE_TOKEN_KIND": "id",
-                "OPENID_REQUIRED_ROLE_PARAMETER_PATH": "groups",
-                "OPENID_REUSE_TOKENS": "false",
-            }
+        configure_librechat_values(
+            values,
+            namespace=self.namespace,
+            chat_origin=p.origin("chat"),
+            bundler_origin=p.origin("bundler"),
+            preview_origin=f"https://preview.bundler.{p.domain}",
+            preview_frame_source=f"https://*.bundler.{p.domain}",
+            issuer=provider.issuer if provider else p.origin("auth"),
+            client_id=provider.clients["librechat"] if provider else "librechat",
+            scope=provider.scopes if provider else "openid profile email groups offline_access",
+            required_claim="groups",
+            required_value=self.chat_group,
+            with_code_interpreter=self.with_code_interpreter,
         )
         if self.with_code_interpreter:
-            values["librechat"]["configEnv"].update(
-                {
-                    "LIBRECHAT_CODE_BASEURL": (
-                        f"http://{CODEAPI_RELEASE}-api.{self.namespace}.svc.cluster.local:3112"
-                    ),
-                    "CODEAPI_AUTH_PROVIDER": "librechat-jwt",
-                    "CODEAPI_JWT_ALGORITHM": "EdDSA",
-                    "CODEAPI_JWT_KID": CODEAPI_JWT_KID,
-                    "CODEAPI_JWT_ISSUER": "librechat",
-                    "CODEAPI_JWT_AUDIENCE": "codeapi",
-                    "CODEAPI_JWT_TTL_SECONDS": "300",
-                    "CODEAPI_JWT_MINT_CACHE_SECONDS": "30",
-                    "CODEAPI_JWT_SINGLE_TENANT_ID": "legacy",
-                }
-            )
             codeapi_values = yaml.safe_load(
                 (self.root / "k8s/librechat/codeapi-values.yaml").read_text()
             )
@@ -375,11 +436,6 @@ class LibreChatComponent:
             for doc in seccomp_check:
                 doc["metadata"]["namespace"] = self.namespace
             self.deployment.resources["content"].extend(seccomp_check)
-        config = yaml.safe_load(values["librechat"]["configYamlContent"])
-        config.setdefault("registration", {})["socialLogins"] = ["openid"]
-        if self.with_code_interpreter:
-            config.setdefault("interface", {})["runCode"] = True
-        values["librechat"]["configYamlContent"] = yaml.safe_dump(config, sort_keys=False)
         if p.tls and p.tls.mode == "self-signed":
             values["librechat"]["configEnv"]["NODE_EXTRA_CA_CERTS"] = "/etc/enki-trust/ca.crt"
             values.setdefault("volumes", []).append(
@@ -433,8 +489,15 @@ class LibreChatComponent:
 
         local = self.config.secrets.components.setdefault(NAME, {})
         self.external_credentials.clear()
-        dex_values = _decode_secret(self.runner.get("secret", "dex-secrets", "dex"))
-        client_secret = dex_values.get("LIBRECHAT_CLIENT_SECRET")
+        provider = self.config.profile.auth.external if self.config.profile.auth else None
+        dex_values = (
+            {} if provider else _decode_secret(self.runner.get("secret", "dex-secrets", "dex"))
+        )
+        client_secret = (
+            self.config.secrets.external_oidc["librechat"]
+            if provider
+            else dex_values.get("LIBRECHAT_CLIENT_SECRET")
+        )
         if not client_secret:
             raise StackError(
                 "Dex LibreChat client is not configured; run enkictl component install auth "
@@ -457,7 +520,8 @@ class LibreChatComponent:
             if key == "OPENID_CLIENT_SECRET":
                 if any(value and value != client_secret for value in (requested, stored)):
                     raise StackError(
-                        "LibreChat OIDC client credential differs from Dex; restore matching "
+                        "LibreChat OIDC client credential differs from "
+                        f"{'external provider' if provider else 'Dex'}; restore matching "
                         "credentials before reinstalling"
                     )
                 value = client_secret
@@ -559,7 +623,11 @@ class LibreChatComponent:
                 "CODEAPI_MINIO_ROOT_PASSWORD"
             ]
 
-        bundler_secret = dex_values.get("BUNDLER_CLIENT_SECRET")
+        bundler_secret = (
+            self.config.secrets.external_oidc["bundler"]
+            if provider
+            else dex_values.get("BUNDLER_CLIENT_SECRET")
+        )
         if not bundler_secret:
             raise StackError(
                 "Dex bundler client is not configured; run enkictl component install auth "
@@ -570,7 +638,8 @@ class LibreChatComponent:
         ).get("client-secret")
         if stored_bundler and stored_bundler != bundler_secret:
             raise StackError(
-                "Bundler OIDC client credential differs from Dex; restore matching credentials "
+                "Bundler OIDC client credential differs from "
+                f"{'external provider' if provider else 'Dex'}; restore matching credentials "
                 "before reinstalling"
             )
         self.deployment.resources["credentials"] = [
@@ -605,32 +674,35 @@ class LibreChatComponent:
         return values, db_password
 
     def preflight(self) -> tuple[dict[str, str], str]:
+        self.installation.check_auth_mode()
         for name in self.dependencies:
             if self.installation.state["components"].get(name, {}).get("status") != "installed":
                 raise StackError(
                     f"LibreChat requires the installed {name} component in this profile inventory"
                 )
             self.installation.verify_dependency(name)
-        dex_config = self.runner.get("configmap", "dex-config", "dex")
-        clients = (
-            documents(dex_config["data"]["config.yaml"])[0].get("staticClients", [])
-            if dex_config
-            else []
-        )
-        for name, title, host, callback in (
-            ("librechat", "LibreChat", "chat", "/oauth/openid/callback"),
-            ("bundler", "bundler", "bundler", "/oauth2/callback"),
-        ):
-            if not any(
-                client.get("id") == name
-                and client.get("secretEnv") == f"{name.upper()}_CLIENT_SECRET"
-                and self.config.profile.origin(host) + callback in client.get("redirectURIs", [])
-                for client in clients
+        if not (self.config.profile.auth and self.config.profile.auth.external):
+            dex_config = self.runner.get("configmap", "dex-config", "dex")
+            clients = (
+                documents(dex_config["data"]["config.yaml"])[0].get("staticClients", [])
+                if dex_config
+                else []
+            )
+            for name, title, host, callback in (
+                ("librechat", "LibreChat", "chat", "/oauth/openid/callback"),
+                ("bundler", "bundler", "bundler", "/oauth2/callback"),
             ):
-                raise StackError(
-                    f"Dex {title} callback is not registered; run enkictl component install auth "
-                    "with this profile first"
-                )
+                if not any(
+                    client.get("id") == name
+                    and client.get("secretEnv") == f"{name.upper()}_CLIENT_SECRET"
+                    and self.config.profile.origin(host) + callback
+                    in client.get("redirectURIs", [])
+                    for client in clients
+                ):
+                    raise StackError(
+                        f"Dex {title} callback is not registered; run enkictl component "
+                        "install auth with this profile first"
+                    )
         self._check_bundler_tls()
         self.runner.kubectl("get", "storageclass", self.config.profile.storage_class, "-o", "name")
         for service_namespace, service_name in (
@@ -645,7 +717,7 @@ class LibreChatComponent:
             for condition in model.get("status", {}).get("conditions", [])
         ):
             raise StackError(
-                "BGE embedding model is not Ready; install models/bge-embeddings first"
+                "BGE embedding model is not Ready; run enkictl model install embedding first"
             )
         if self.with_code_interpreter:
             self._check_codeapi_images()
@@ -848,6 +920,12 @@ class LibreChatComponent:
             f"{self.config.profile.origin('bundler')} in a top-level tab to log in before "
             "using previews. Enable Artifacts in each agent's tools."
         )
+        if self.chart_version == CHART_VERSION:
+            warnings.append(
+                "LibreChat v0.8.9 is an upstream pre-release. Before upgrading, back up "
+                "MongoDB, uploads, configuration and encryption credentials; review upstream "
+                "upgrade and rollback guidance, including credential and MCP migrations."
+            )
         return values, db_password, warnings
 
     def install(self, values: dict[str, str], db_password: str) -> None:

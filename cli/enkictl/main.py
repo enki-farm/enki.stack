@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from enkictl.checks import preflight as check_prerequisites
 from enkictl.components import REGISTRY, defaults, phases, resolve
 from enkictl.components.apps import REGISTRY as OPTIONAL_COMPONENTS
+from enkictl.components.librechat import CHART_VERSION
 from enkictl.config import (
     REFERENCE,
     Configuration,
@@ -24,16 +25,20 @@ from enkictl.config import (
     validate_connector,
 )
 from enkictl.lifecycle import Installation
+from enkictl.plugins import PluginGroup
 from enkictl.render import Deployment
 from enkictl.tools import Runner
 
 app = typer.Typer(
+    cls=PluginGroup,
     no_args_is_help=True,
     pretty_exceptions_enable=False,
     help="Configure and deploy enki.stack with Helm and Kustomize.",
 )
 component_app = typer.Typer(no_args_is_help=True, help="Install, remove and list components.")
 app.add_typer(component_app, name="component")
+model_app = typer.Typer(no_args_is_help=True, help="Install and manage supported models.")
+app.add_typer(model_app, name="model")
 COMPONENTS = {**REGISTRY, **OPTIONAL_COMPONENTS}
 DEFAULT = Path("profiles/local/profile.yaml")
 
@@ -205,7 +210,7 @@ def initialize(
     while True:
         if section in {"all", "platform"}:
             platform = prompt_choice(
-                "Platform", ["dgx-spark", "aks"], draft.get("platform", "dgx-spark")
+                "Target", ["dgx-spark"], draft.get("platform", "dgx-spark")
             )
             current = draft.get("context", "")
             if not current:
@@ -219,12 +224,10 @@ def initialize(
                 platform=platform,
                 context=prompt("Kubecontext", current),
             )
-            draft.update(
-                gpu="existing"
-                if platform == "aks"
-                else prompt_choice(
-                    "GPU management", ["operator", "existing"], draft.get("gpu", "operator")
-                ),
+            draft["gpu"] = prompt_choice(
+                "GPU management",
+                ["operator", "existing", "none"],
+                draft.get("gpu", "operator"),
             )
             if section == "all" and not component_selection_is_explicit:
                 selected_components = defaults(draft["gpu"])
@@ -298,11 +301,63 @@ def initialize(
             auth = draft.get("auth") or {}
             existing_connector = profile.parent / auth.get("connector", "connector.yaml")
             source = prompt_choice(
-                "Dex connector source",
-                ["github", "entra", "file"],
-                "file" if existing_connector.exists() else "github",
+                "Identity provider (GitHub/Entra/file use Dex; external connects directly)",
+                ["github", "entra", "file", "external"],
+                "external"
+                if auth.get("mode") == "external"
+                else "file"
+                if existing_connector.exists()
+                else "github",
             )
-            if source == "file":
+            external = None
+            if source == "external":
+                previous = auth.get("external") or {}
+                external = {
+                    key: prompt(label, previous.get(key, ""))
+                    for key, label in (
+                        ("issuer", "OIDC issuer URL"),
+                        ("authorization_endpoint", "OIDC authorization endpoint"),
+                        ("token_endpoint", "OIDC token endpoint"),
+                        ("userinfo_endpoint", "OIDC userinfo endpoint"),
+                        ("jwks_uri", "OIDC JWKS URL"),
+                    )
+                }
+                external["scopes"] = prompt(
+                    "OIDC scopes", previous.get("scopes", "openid profile email groups")
+                )
+                clients = []
+                if "monitoring" in needed:
+                    clients.append(("grafana", "grafana", "/login/generic_oauth"))
+                if "zot" in needed:
+                    clients.extend(
+                        [
+                            ("zot", "zot-ui", "/oauth2/callback"),
+                            ("zot", "zot-ui", "/zot/auth/callback/oidc"),
+                        ]
+                    )
+                if "librechat" in selected_components:
+                    clients.extend(
+                        [
+                            ("librechat", "chat", "/oauth/openid/callback"),
+                            ("bundler", "bundler", "/oauth2/callback"),
+                        ]
+                    )
+                external["clients"] = dict(previous.get("clients", {}))
+                for name, host, callback in clients:
+                    typer.echo(
+                        f"Register {name} callback: https://{host}.{draft['domain']}{callback}"
+                    )
+                for name in dict.fromkeys(name for name, _, _ in clients):
+                    external["clients"][name] = prompt(
+                        f"OIDC {name} client ID", external["clients"].get(name, "")
+                    )
+                    secret_values.external_oidc[name] = prompt(
+                        f"OIDC {name} client secret",
+                        secret_values.external_oidc.get(name, ""),
+                        True,
+                    )
+                connector_text = ""
+            elif source == "file":
                 connector_path = (
                     Path(prompt("Dex connector YAML file", str(existing_connector)))
                     .expanduser()
@@ -352,14 +407,17 @@ def initialize(
                     ]
                 }
             else:
-                raise StackError("Choose github, entra or file for the Dex connector")
-            validate_connector(connector)
-            connector_text = dump(connector)
-            for key in sorted(set(REFERENCE.findall(connector_text))):
-                secret_values.connector[key] = prompt(
-                    f"Connector value {key}", secret_values.connector.get(key, ""), True
-                )
+                raise StackError("Choose github, entra, file or external")
+            if source != "external":
+                validate_connector(connector)
+                connector_text = dump(connector)
+                for key in sorted(set(REFERENCE.findall(connector_text))):
+                    secret_values.connector[key] = prompt(
+                        f"Connector value {key}", secret_values.connector.get(key, ""), True
+                    )
             draft["auth"] = {
+                "mode": "external" if external else "dex",
+                "external": external,
                 "connector": "connector.yaml",
                 "access_group": auth.get("access_group", auth.get("hub_group", "")),
                 "chat_group": prompt(
@@ -386,11 +444,7 @@ def initialize(
             }
         try:
             validated = Profile.model_validate(draft)
-            if (
-                targets
-                and "gpu-operator" in needed
-                and (validated.platform != "dgx-spark" or validated.gpu != "operator")
-            ):
+            if "gpu-operator" in needed and validated.gpu != "operator":
                 raise StackError("gpu-operator requires dgx-spark with gpu: operator")
         except ValidationError as exc:
             for error in exc.errors(include_input=False, include_url=False):
@@ -413,7 +467,12 @@ def initialize(
                 continue
             section = action
             continue
-        if "auth" in needed and not connector_text:
+        if (
+            "auth" in needed
+            and validated.auth
+            and validated.auth.mode == "dex"
+            and not connector_text
+        ):
             connector_text = (profile.parent / draft["auth"]["connector"]).read_text()
         # Commit local secret material first, then the non-secret profile.
         private_write(secret_path, dump(secret_values.model_dump(exclude_none=True)))
@@ -535,7 +594,7 @@ def install(
     dry_run: bool = typer.Option(False, help="Validate, preflight and preview without applying."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm installation noninteractively."),
     namespace: str = typer.Option("", help="LibreChat namespace (default: librechat)."),
-    chart_version: str = typer.Option("2.0.17", help="LibreChat Helm chart version."),
+    chart_version: str = typer.Option(CHART_VERSION, help="LibreChat Helm chart version."),
     rag_image: str = typer.Option("", help="Override the pinned RAG API image."),
     with_code_interpreter: bool = typer.Option(
         False,
@@ -562,7 +621,7 @@ def install(
         raise StackError("No components selected; choose targets explicitly.")
     if "librechat" not in targets and (
         namespace
-        or chart_version != "2.0.17"
+        or chart_version != CHART_VERSION
         or rag_image
         or uploads_archive
         or with_code_interpreter
@@ -612,21 +671,39 @@ def run_component_install(
     dry_run: bool,
     yes: bool,
     namespace: str = "",
-    chart_version: str = "2.0.17",
+    chart_version: str = CHART_VERSION,
     rag_image: str = "",
     uploads_archive: Path | None = None,
     with_code_interpreter: bool = False,
 ) -> None:
     ordered = component_order(targets)
-    core_targets = [name for name in ordered if name in REGISTRY]
-    optional_targets = [name for name in ordered if name in OPTIONAL_COMPONENTS]
     inventory = local_inventory(profile, root)
+    core_targets = [
+        name
+        for name in ordered
+        if name in REGISTRY
+        and (
+            name in targets
+            or inventory.state["components"].get(name, {}).get("status") != "installed"
+        )
+    ]
+    optional_targets = [name for name in ordered if name in OPTIONAL_COMPONENTS]
+    if "model-access" in optional_targets and (
+        "model-access" in targets
+        or inventory.state["components"].get("model-access", {}).get("status") != "installed"
+    ):
+        access = OPTIONAL_COMPONENTS["model-access"](profile=profile, root=stack_root(root, []))
+        access.credentials()
     typer.echo("Component installation order: " + ", ".join(ordered))
     prepared = checked(profile, root, core_targets) if core_targets else None
     if prepared:
         preview(prepared[0])
-    if not dry_run and not yes and not typer.confirm(
-        "Install the selected components and their dependencies on this cluster?"
+    if (
+        not dry_run
+        and not yes
+        and not typer.confirm(
+            "Install the selected components and their dependencies on this cluster?"
+        )
     ):
         raise typer.Abort()
     if prepared and not dry_run:
@@ -753,9 +830,7 @@ def uninstall_profile(
     if not targets:
         typer.echo("No recorded components require removal.")
         return
-    run_component_uninstall(
-        targets, profile, root, purge, dry_run, yes, confirm_data_loss
-    )
+    run_component_uninstall(targets, profile, root, purge, dry_run, yes, confirm_data_loss)
     if not dry_run:
         typer.echo("Profile uninstall complete.")
 
@@ -787,9 +862,7 @@ def uninstall(
         ]
     if not targets:
         raise StackError("No recorded components require removal.")
-    run_component_uninstall(
-        targets, profile, root, purge, dry_run, yes, confirm_data_loss
-    )
+    run_component_uninstall(targets, profile, root, purge, dry_run, yes, confirm_data_loss)
 
 
 def run_component_uninstall(
@@ -817,21 +890,25 @@ def run_component_uninstall(
         if dependent in selected:
             continue
         dependencies = COMPONENTS[dependent].dependencies
-        if (
-            set(dependencies) & set(selected)
-            and installation.state["components"].get(dependent, {}).get("status")
-            not in {None, "uninstalled", "purged"}
-        ):
+        if set(dependencies) & set(selected) and installation.state["components"].get(
+            dependent, {}
+        ).get("status") not in {None, "uninstalled", "purged"}:
             raise StackError(
                 f"Cannot remove dependency of {dependent}; remove {dependent} explicitly first"
             )
     custom_selected = [name for name in selected if name in OPTIONAL_COMPONENTS]
+    if "model-embedding" in custom_selected:
+        librechat = installation.state["components"].get("librechat", {}).get("status")
+        if librechat not in {None, "uninstalled", "purged"} and "librechat" not in custom_selected:
+            raise StackError("Cannot remove the embedding model while LibreChat is installed")
+        if "librechat" in custom_selected:
+            custom_selected.remove("librechat")
+            custom_selected.insert(0, "librechat")
     core_selected = [name for name in selected if name in REGISTRY]
     previews = []
     for name in custom_selected:
         previews.extend(
-            (name, *record)
-            for record in installation.component_removal_preview(name, purge)
+            (name, *record) for record in installation.component_removal_preview(name, purge)
         )
     installation.bind()
     if core_selected:
@@ -900,3 +977,74 @@ def list_installed_components(
         typer.echo(f"  {name}: {components[name]['status']}")
     if not components:
         typer.echo("  none")
+
+
+MODEL_COMPONENTS = {"default": "model-default", "embedding": "model-embedding"}
+
+
+def model_component(name: str) -> str:
+    if name not in MODEL_COMPONENTS:
+        raise StackError(f"Unknown model: {name}; choose default or embedding")
+    return MODEL_COMPONENTS[name]
+
+
+@model_app.command("install")
+@guarded
+def install_model(
+    name: str = typer.Argument("default", help="Model to install: default or embedding."),
+    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
+    root: Path | None = typer.Option(None, "--stack-root"),
+    dry_run: bool = typer.Option(False, help="Preview without applying changes."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm installation noninteractively."),
+) -> None:
+    """Install or reconcile a supported model and its dependencies."""
+    run_component_install([model_component(name)], profile, root, dry_run, yes)
+
+
+@model_app.command("uninstall")
+@guarded
+def uninstall_model(
+    name: str = typer.Argument("default", help="Model to remove: default or embedding."),
+    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
+    root: Path | None = typer.Option(None, "--stack-root"),
+    dry_run: bool = typer.Option(False, help="Preview without deleting resources."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm removal noninteractively."),
+) -> None:
+    """Remove a model, retaining its shared cache and gateway policy."""
+    run_component_uninstall([model_component(name)], profile, root, False, dry_run, yes, False)
+
+
+@model_app.command("status")
+@guarded
+def model_status(
+    profile: Path = typer.Option(DEFAULT, "--profile", "-p"),
+    root: Path | None = typer.Option(None, "--stack-root"),
+) -> None:
+    """Show model inventory and live InferenceService readiness."""
+    installation = local_inventory(profile, root)
+    if installation.exists:
+        installation.bind()
+    for name, component in MODEL_COMPONENTS.items():
+        status = installation.state["components"].get(component, {}).get("status", "not installed")
+        if status != "installed":
+            typer.echo(f"{name}: {status}")
+            continue
+        service_name = "fast" if name == "default" else "bge-embeddings"
+        service = installation.runner.get("inferenceservice", service_name, "inference")
+        if not service:
+            typer.echo(f"{name}: installed; InferenceService missing")
+            continue
+        installation.check_owned(
+            {
+                "apiVersion": service["apiVersion"],
+                "kind": service["kind"],
+                "name": service_name,
+                "namespace": "inference",
+            },
+            service,
+        )
+        ready = any(
+            item.get("type") == "Ready" and item.get("status") == "True"
+            for item in service.get("status", {}).get("conditions", [])
+        )
+        typer.echo(f"{name}: installed; InferenceService {'Ready' if ready else 'not Ready'}")

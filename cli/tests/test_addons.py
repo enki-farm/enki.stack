@@ -29,6 +29,8 @@ from enkictl.components.librechat import (
     LibreChatComponent,
     _replace_domain,
     _validate_archive,
+    configure_librechat_values,
+    render_librechat_support,
 )
 from enkictl.config import StackError, read_yaml
 from enkictl.main import app
@@ -39,8 +41,74 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_domain_replacement_is_recursive():
     assert _replace_domain(
-        {"host": "https://chat.zer0.garden", "items": ["ai.zer0.garden"]}, "platform.test"
+        {"host": "https://chat.your-domain.tld", "items": ["ai.your-domain.tld"]}, "platform.test"
     ) == {"host": "https://chat.platform.test", "items": ["ai.platform.test"]}
+
+
+def test_librechat_support_is_rendered_for_one_instance():
+    class Runner:
+        def render(self, path):
+            return """
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-rag-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: rag
+          image: original
+"""
+
+    resources = render_librechat_support(Runner(), ROOT, "tenant-a", "tenant-storage", "rag:v1")
+    assert all(doc["metadata"]["namespace"] == "tenant-a" for doc in resources)
+    rag = next(doc for doc in resources if doc["metadata"]["name"] == "librechat-rag-api")
+    assert rag["spec"]["template"]["spec"]["containers"][0]["image"] == "rag:v1"
+    redis = next(
+        doc for doc in resources
+        if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "librechat-redis-streams"
+    )
+    assert redis["spec"]["volumeClaimTemplates"][0]["spec"]["storageClassName"] == "tenant-storage"
+
+
+def test_librechat_support_rejects_cross_namespace_resource():
+    class Runner:
+        def render(self, path):
+            return "kind: Service\nmetadata:\n  name: wrong\n  namespace: other\n"
+
+    with pytest.raises(StackError, match="different namespace"):
+        render_librechat_support(Runner(), ROOT, "tenant-a", "storage", "rag:v1")
+
+
+def test_librechat_values_use_instance_origins_and_identity():
+    values = yaml.safe_load((ROOT / "k8s/librechat/values.yaml").read_text())
+    configure_librechat_values(
+        values,
+        namespace="tenant-acme",
+        chat_origin="https://acme.example.test",
+        bundler_origin="https://acme.delivery.example.test",
+        preview_origin="https://preview.acme.delivery.example.test",
+        preview_frame_source="https://*.acme.delivery.example.test",
+        issuer="https://id.example.test",
+        client_id="acme-client",
+        scope="openid email",
+        required_claim="tenant",
+        required_value="acme",
+        with_code_interpreter=True,
+    )
+    env = values["librechat"]["configEnv"]
+    assert env["DOMAIN_CLIENT"] == "https://acme.example.test"
+    assert env["OPENID_REQUIRED_ROLE_PARAMETER_PATH"] == "tenant"
+    assert env["OPENID_REQUIRED_ROLE"] == "acme"
+    assert env["REDIS_URI"] == "redis://librechat-redis-streams.tenant-acme.svc.cluster.local:6379"
+    assert env["LIBRECHAT_CODE_BASEURL"] == (
+        "http://codeapi-api.tenant-acme.svc.cluster.local:3112"
+    )
+    assert env["CSP_FRAME_SRC_EXTRA"] == (
+        "https://acme.delivery.example.test https://*.acme.delivery.example.test"
+    )
+    assert yaml.safe_load(values["librechat"]["configYamlContent"])["interface"]["runCode"] is True
 
 
 def test_librechat_composition_uses_profile_domain(profile_path, monkeypatch):
@@ -123,15 +191,6 @@ def test_librechat_composition_uses_profile_domain(profile_path, monkeypatch):
         doc for doc in addon.deployment.resources["content"] if doc["kind"] == "HTTPRoute"
     )
     assert chat_route["spec"]["hostnames"] == ["chat.platform.internal"]
-
-
-def test_librechat_rejects_unsupported_platform(profile_path, monkeypatch):
-    profile_path.write_text(
-        profile_path.read_text().replace("dgx-spark", "aks").replace("operator", "existing")
-    )
-    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
-    with pytest.raises(StackError, match="only dgx-spark"):
-        LibreChatComponent(profile_path, ROOT)
 
 
 def test_codeapi_image_preflight_requires_arm64(profile_path, monkeypatch):

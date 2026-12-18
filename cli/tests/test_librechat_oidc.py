@@ -43,6 +43,65 @@ def test_dex_only_login_and_group_restriction(addon):
     assert documents(content)[0]["registration"]["socialLogins"] == ["openid"]
 
 
+def test_external_oidc_uses_separate_chat_and_bundler_clients(external_profile_path, monkeypatch):
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(external_profile_path, ROOT)
+    env = addon.deployment.overrides["librechat"]["librechat"]["configEnv"]
+    assert env["OPENID_ISSUER"] == "https://idp.customer.test/tenant"
+    assert env["OPENID_CLIENT_ID"] == "customer-librechat"
+    assert env["OPENID_REQUIRED_ROLE"] == "test:core"
+    assert env["ALLOW_EMAIL_LOGIN"] == "false"
+    policy = next(
+        doc
+        for doc in addon.deployment.resources["bundler-routes"]
+        if doc["kind"] == "SecurityPolicy"
+    )
+    assert policy["spec"]["oidc"]["clientID"] == "customer-bundler"
+    assert policy["spec"]["jwt"]["providers"][0]["audiences"] == ["customer-bundler"]
+    assert policy["spec"]["jwt"]["providers"][0]["remoteJWKS"]["uri"] == (
+        "https://login.customer.test/jwks"
+    )
+    assert policy["spec"]["authorization"]["defaultAction"] == "Deny"
+    assert not any(doc["kind"] == "Backend" for doc in addon.deployment.resources["content"])
+
+
+def test_external_oidc_missing_secret_fails_closed(external_profile_path, monkeypatch):
+    path = external_profile_path.parent / "secrets.yaml"
+    secrets = read_yaml(path)
+    del secrets["external_oidc"]["bundler"]
+    private_write(path, dump(secrets))
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    with pytest.raises(StackError, match="client ID and secret for bundler"):
+        LibreChatComponent(external_profile_path, ROOT)
+
+
+def test_external_oidc_credentials_do_not_read_dex(external_profile_path, monkeypatch):
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(external_profile_path, ROOT)
+
+    def get(kind, name, namespace=""):
+        assert name != "dex-secrets"
+        if name == "crawl4ai-credentials":
+            return {"data": {"CRAWL4AI_API_TOKEN": b64encode(b"crawl-token").decode()}}
+        return None
+
+    monkeypatch.setattr(addon.runner, "get", get)
+    values, _ = addon._credentials()
+    assert values["OPENID_CLIENT_SECRET"] == "secret-librechat"
+    bundler = addon.deployment.resources["credentials"][0]
+    assert bundler["data"]["client-secret"] == b64encode(b"secret-bundler").decode()
+
+
+def test_switching_installed_dex_to_external_requires_removal(external_profile_path, monkeypatch):
+    monkeypatch.setattr("enkictl.components.librechat.Runner.render", lambda *_: "")
+    addon = LibreChatComponent(external_profile_path, ROOT)
+    addon.installation.state["components"]["auth"] = {"status": "installed"}
+    with pytest.raises(StackError, match="requires uninstalling auth"):
+        addon.installation.plan()
+    with pytest.raises(StackError, match="requires uninstalling auth"):
+        addon.preflight()
+
+
 def test_explicit_chat_group_overrides_access_group(addon, profile_path):
     profile = read_yaml(profile_path)
     profile["auth"]["chat_group"] = "chat:members"

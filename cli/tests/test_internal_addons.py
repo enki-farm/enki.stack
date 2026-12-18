@@ -28,7 +28,7 @@ spec:
         - name: crawl4ai
           env:
             - name: LLM_BASE_URL
-              value: https://ai.zer0.garden/v1
+              value: https://ai.your-domain.tld/v1
 """
 
 

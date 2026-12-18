@@ -21,6 +21,21 @@ python -m pip install -e .
 enkictl --help
 ```
 
+### Optional command plugins
+
+Installed Python packages can expose a Typer command group through the
+`enkictl.plugins` entry-point group. The entry-point name is the top-level
+command, and its value is a `typer.Typer` application. Installed commands appear
+in `enkictl --help`; no plugin is required by core. Duplicate plugin names are
+unavailable, and plugins cannot replace core commands. Load failures are
+reported without blocking unrelated core commands.
+
+Plugins may use the explicitly exported operations in `enkictl.api`; other
+modules are internal. This API is experimental and may change before a stable
+release. Plugins are trusted Python code, not a security sandbox.
+The LibreChat helpers configure instance-specific Helm values and render RAG and
+Redis resources; they do not install an instance or provide tenant isolation.
+
 Do not apply legacy whole-stack overlays alongside the CLI on the same installation.
 Only fresh installations and subsequent CLI-owned updates are supported; legacy
 resources are never silently adopted.
@@ -55,8 +70,8 @@ enkictl component uninstall kserve -p profiles/customer/profile.yaml --dry-run
 | --- | --- | --- |
 | `certificates` | cert-manager, platform issuance/export, conditional self-signed trust-manager/Bundle | None |
 | `ai-gateway` | Envoy Gateway and AI Gateway controllers/CRDs plus the shared HTTPS Gateway | certificates |
-| `auth` | Dex, connector, auth route and stable application client identities | ai-gateway |
-| `monitoring` | Prometheus/Grafana/Tempo, dashboards, scrapes, Grafana OAuth and conditional trust reloader | auth |
+| `auth` | Managed Dex or direct external OIDC provider configuration | ai-gateway |
+| `monitoring` | Prometheus/Grafana, optional Tempo, dashboards, scrapes, Grafana OAuth and conditional trust reloader | auth |
 | `gpu-operator` | NVIDIA GPU Operator with the existing DGX OS driver | None |
 | `kserve` | KServe, LLMInferenceService and runtime configs | certificates, ai-gateway |
 | `zot` | Authenticated OCI registry, storage, route and KServe pull credentials | ai-gateway |
@@ -155,10 +170,13 @@ No-target `component uninstall` operates on all inventory-recorded components, n
 current default list. External workloads are not tracked as component dependents:
 review controller users before removal.
 
-AI Gateway without monitoring warns that traces cannot be delivered to Tempo.
-It does not disable tracing or pull monitoring/auth in as dependencies.
-Monitoring owns DCGM scraping; GPU Operator does not require Prometheus CRDs,
-and KServe's controller does not require GPU Operator or advertised GPU capacity.
+AI Gateway without monitoring, or with `tempo: false` in the profile, warns that
+traces cannot be delivered to Tempo. Tempo is enabled by default and can be
+disabled independently of Prometheus/Grafana. This does not disable tracing or
+pull monitoring/auth in as dependencies.
+Monitoring owns DCGM scraping unless `gpu: none` is selected; GPU Operator does
+not require Prometheus CRDs, and KServe's controller does not require GPU
+Operator or advertised GPU capacity.
 
 ### Partial profile requirements
 
@@ -178,13 +196,65 @@ enkictl init --component gpu-operator -p profiles/gpu/profile.yaml
 enkictl component install gpu-operator -p profiles/gpu/profile.yaml
 ```
 
-Use the same profile when adding other components to that installation.
-`gpu-operator` rejects AKS or `gpu: existing` rather than overriding intent.
-Non-GPU targets need domain/TLS. Auth loads its connector; monitoring needs
-`auth.grafana_viewer_group`.
+Use the same profile when adding components to that installation.
+`gpu-operator` requires `gpu: operator` rather than overriding intent.
+Components other than `gpu-operator` need domain/TLS. Dex auth loads its
+connector; monitoring needs `auth.grafana_viewer_group`. External OIDC
+consumers require their client credentials in the profile's private secrets file.
 Already-installed certificate/auth dependencies do not require re-supplying
 their solver/connector inputs for a consumer-only operation. Complete existing
 profiles remain valid for fresh installations.
+
+## Models
+
+Models are opt-in and managed by the same profile inventory as components.
+The CLI installs missing KServe and gateway dependencies, checks ownership,
+and does not adopt manually installed resources. Existing installations of
+`fast`, `bge-embeddings`, `huggingface-cache`, or the gateway policy must be
+backed up and migrated explicitly before using these commands; remove the
+unmanaged resources only after reviewing their data and dependent workloads.
+
+For the default text model, add one or more strong client keys to the profile's
+private `secrets.yaml` (preserve its existing fields):
+
+```yaml
+components:
+  model-access:
+    client-one: "REPLACE_ME_WITH_STRONG_GENERATED_KEY"
+```
+
+Restrict the file to mode `0600`. Existing keys from `models/.env` can be
+transferred to this mapping without changing their client names or values.
+Never commit the file or print the keys. Then:
+
+```bash
+enkictl model install default -p profiles/customer/profile.yaml --dry-run
+enkictl model install default -p profiles/customer/profile.yaml
+enkictl model install embedding -p profiles/customer/profile.yaml
+enkictl model status -p profiles/customer/profile.yaml
+enkictl model uninstall default -p profiles/customer/profile.yaml --dry-run
+enkictl model uninstall default -p profiles/customer/profile.yaml
+```
+
+Omitting the model name selects `default`. The default model uses the profile's
+`ai.<domain>` hostname and requires a shared GPU resource; the ARM64 CPU-only
+embedding model is cluster-local and required by LibreChat RAG. Model installs
+wait for InferenceService readiness; the default also waits for the generated
+HTTPRoute and gateway SecurityPolicy. A dry run defers checks that need
+dependencies not yet installed and reports that readiness has not been verified.
+
+Both models share a 100Gi `local-path` PVC. Removing either model retains the
+cache and shared gateway policy and keys. Full profile uninstall preserves the
+PVC and Secret unless `--purge` is explicitly confirmed. The CLI refuses to
+remove the managed embedding model while LibreChat is installed, or remove
+the shared gateway policy while labeled routes remain. Reconcile changed
+gateway keys with `enkictl component install model-access -p <profile>`.
+Verify actual gateway authentication and block direct predictor bypass before
+relying on the policy.
+
+The supported manifests are in [models/default](../models/default) and
+[models/embedding](../models/embedding); [models/experimental](../models/experimental)
+is a local, ignored workspace and its contents are not distributed.
 
 ## Optional components: LibreChat
 
@@ -206,7 +276,9 @@ enkictl component uninstall librechat -p profiles/customer/profile.yaml --purge
 
 LibreChat uses the profile's `chat.<domain>` hostname and requires `ai-gateway`,
 `kserve`, `auth`, SearXNG and Crawl4AI, plus a Ready
-`inference/bge-embeddings` InferenceService. Dependencies are resolved and
+`inference/bge-embeddings` InferenceService. Install the embedding model
+separately with `enkictl model install embedding -p <profile>`. Component
+dependencies are resolved and
 installed in order. Already installed dependencies are left unchanged; name
 them explicitly to reconcile them. Crawl4AI requires `ai-gateway`; SearXNG has
 no dependencies.
@@ -215,18 +287,18 @@ adopt unmanaged resources or releases.
 Dry-run renders dependencies without applying them; dependent live checks are
 explicitly deferred when the dependencies still need installation.
 
-LibreChat uses Dex-only login with PKCE and a group restriction:
+LibreChat uses OIDC login with PKCE and a group restriction:
 `auth.chat_group`, or `auth.access_group` when omitted. Email/password login,
 local registration and public shared links are disabled. Social account
-creation is available only through OpenID. The auth component owns the
-`librechat` client and its callback at `https://chat.<domain>/oauth/openid/callback`.
-On older CLI installations, first run `enkictl component install auth` with the
-same profile to register the client, then reinstall LibreChat. The component
-checks the callback and matching credentials before upgrading. Self-signed
+creation is available only through OpenID. The callback is
+`https://chat.<domain>/oauth/openid/callback`. In Dex mode, the auth component
+owns the `librechat` client; on older installations reconcile `auth` before
+LibreChat to register it. External clients are registered with the provider.
+The component checks matching credentials before upgrading. Self-signed
 profiles mount the platform CA bundle without disabling TLS verification.
 
 Scheduled Chats are enabled as an experimental LibreChat feature. All users
-allowed by the Dex group gate can create schedules, subject to the upstream
+allowed by the OIDC group gate can create schedules, subject to the upstream
 defaults of 10 schedules per user, a 60-minute minimum interval, automatic
 disable after 5 consecutive failures, and at most 5 admitted runs. The component
 provides a dedicated authenticated Redis Streams service for resumable and
@@ -236,14 +308,14 @@ uses one profile-backed PVC with AOF persistence; it survives pod restarts but
 is not highly available or a backup. NetworkPolicy restrictions depend on a
 CNI that enforces them. MCP consent is not enabled by default, so scheduled
 runs cannot perform MCP actions that require interactive authorization.
-LibreChat v0.8.8 also requires `USE_REDIS=true` to initialize the Redis client
+LibreChat also requires `USE_REDIS=true` to initialize the Redis client
 used by streams; this enables Redis-backed caching and session storage too.
 
 Artifacts use `bundler.<domain>` for React and per-preview
-`*.bundler.<domain>` hosts for static previews. Both routes require Dex login
+`*.bundler.<domain>` hosts for static previews. Both routes require OIDC login
 and the same chat group; the bundler Service remains ClusterIP. Configure both
 DNS names and reconcile `enkictl component install certificates auth` on older
-installations to add nested wildcard TLS coverage and the separate Dex client.
+installations to add nested wildcard TLS coverage and the separate OIDC client.
 Visit `https://bundler.<domain>` in a top-level tab before using previews, then
 enable **Artifacts** in each agent's tools. See
 [artifact setup and validation](../k8s/librechat/README.md#self-hosted-artifacts).
@@ -282,6 +354,12 @@ the profile domain.
 
 LibreChat's `--namespace` defaults to `librechat`; `--chart-version` defaults to
 the pinned chart version, and `--rag-image` can select an alternate RAG API image.
+The default chart 3.2.4 deploys LibreChat v0.8.9, currently marked upstream as
+a pre-release. Before upgrading an existing deployment, back up MongoDB,
+uploads, configuration and encryption credentials; review upstream's
+[upgrade and rollback guidance](https://www.librechat.ai/docs/configuration/upgrade),
+including the MCP name-reservation migration and credential-format changes.
+Do not rotate `CREDS_KEY` or `CREDS_IV` during the upgrade.
 `--with-code-interpreter` additionally installs the pinned CodeAPI release and
 enables code execution. Build and publish its ARM64 images and install the
 upstream NsJail seccomp profile on eligible nodes first. This no-KVM mode shares
@@ -308,13 +386,13 @@ before removing SearXNG or Crawl4AI; full-profile uninstall uses dependency orde
 | --- | --- |
 | Core deploy/installation scripts | Named or full-core `enkictl component install` |
 | Platform/context flags | Profile `platform`/`context` |
-| Skip GPU Operator | `gpu: existing`, or explicit component selection |
+| Skip GPU Operator | `gpu: existing`, `gpu: none`, or explicit component selection |
 | Per-script dry-run | `validate --render` offline; install `--dry-run` for read-only cluster checks |
 | Generated auth/env directory | Profile, connector and private local secrets |
 | Chart pins and platform values | `helm/platform.yaml` and existing Helm/Kustomize assets |
 | Arbitrary namespace/version flags, CRD takeover | Not exposed; fixed stack topology/pins and no adoption |
 | Dashboards-only, skip-tempo, skip-crds | Not exposed; reconcile the monitoring component |
-| Gateway usage-rate-limiting flag | Outside core scope; manual component assets remain |
+| Gateway usage-rate-limiting flag | The backend is installed with `ai-gateway`; per-route policies remain explicit model configuration |
 | SearXNG/Crawl4AI shell installers | `enkictl component install/uninstall searxng` / `crawl4ai` |
 
 Component commands refuse to adopt unmanaged resources or releases. Independent
@@ -328,14 +406,17 @@ enkictl validate --profile profiles/customer/profile.yaml
 enkictl validate --profile profiles/customer/profile.yaml --render
 ```
 
-No-target init asks for platform, context, one base domain, TLS mode, Dex connector,
-credentials and groups for the active apps. It offers GitHub/Entra starters or
-one arbitrary Dex connector YAML file. The review screen hides secrets and lets
-you revise platform, component selections, TLS or auth settings before saving.
+Init prompts for the DGX Spark context, one base domain, TLS mode, an identity
+provider, credentials and groups for the active apps. It offers GitHub/Entra
+starters or an arbitrary Dex connector YAML file, as well as direct external
+OIDC. The `auth` component remains required by authenticated applications; it
+does not deploy Dex in external mode. No unauthenticated application mode is
+offered. See [authentication](authentication.md#direct-external-oidc) for client
+registrations and migration restrictions. The review screen hides secrets and lets
+you revise target settings, component selections, TLS or auth settings before saving.
 The wizard uses interactive checkbox/select/text/password prompts when run in a
-terminal. All components supported by the selected platform are checked by
-default; the recommended setup is to install all components. On AKS, GPU Operator
-is excluded because it is unsupported there. Application components are opt-in. Repeat
+terminal. All core components are selected by default; application components
+are opt-in. Repeat
 `--component NAME` to preselect a custom component set (replacing the all-selected
 default). Selections are saved to the profile's `inventory.yaml`; `component
 install` with no targets uses the saved selection. `init` only configures local files; it does
@@ -347,7 +428,7 @@ Customers can commit their own profile directories in forks:
 | File | Treatment |
 | --- | --- |
 | `profile.yaml` | Non-secret desired configuration; commit in your fork |
-| `connector.yaml` | Dex connector using `$NAME` references; commit without credentials |
+| `connector.yaml` | Dex mode only: connector using `$NAME` references; commit without credentials |
 | `secrets.yaml` | Plaintext local credentials; ignored by Git, mode 0600 |
 | `inventory.yaml` | Private install selections, resource ownership and recovery state; ignored by Git, mode 0600 |
 | `secrets.example.yaml` | Optional placeholder structure; safe to commit |
@@ -367,8 +448,13 @@ Configure DNS/network access to the shared HTTPS Gateway separately. `ai` is
 reserved for separately installed models, not published by this CLI.
 
 DGX Spark defaults to GPU Operator with the host-provided DGX OS driver, using
-`local-path` storage. Select `existing` GPU management to skip the operator.
-AKS requires existing GPU management and uses `managed-csi`.
+`local-path` storage. Select `existing` GPU management to use an existing device
+plugin, or `none` on a CPU-only cluster.
+`none` skips the full-install GPU capacity check and omits NVIDIA exporter and
+DCGM scrape resources from monitoring. If monitoring was installed with GPU
+monitoring, uninstall it without purging data before reconciling with `none`,
+then reinstall it; omitted resources are not automatically pruned. To change
+back to `existing`, reconcile monitoring to restore those resources.
 Storage/resource/runtime tuning remains in Helm and Kustomize.
 The CLI pins GPU Operator v26.7.2, the version selected by the legacy floating
 installer when this CLI was introduced. Chart rendering is not certification
@@ -415,7 +501,9 @@ Put `azure_client_secret` in `secrets.yaml`. Grant the service principal DNS Zon
 Contributor on this DNS zone only. No Azure CLI, host Azure login, or managed
 identity setup is required. The solver targets Azure Public Cloud.
 The authoritative DNS zone can be the base domain or a parent zone containing it.
-Creating cloud credentials, cloud IAM and DNS zones is outside the CLI.
+Create the DNS zone and service principal separately, and configure the zone's
+authoritative name servers at your registrar. The profile above configures the
+zone and principal for certificate issuance.
 
 ### Directly self-signed
 
@@ -427,9 +515,10 @@ tls:
 No ACME email or DNS credentials are requested. There is no private CA hierarchy:
 cert-manager directly signs the platform certificate. Self-signed mode installs
 trust-manager to distribute the public certificate and a namespace-scoped
-Reloader to refresh Grafana's OAuth trust after changes. Envoy OIDC/JWKS backends
-use an explicit trust reference watched by Envoy Gateway. Verification is never
-disabled.
+Reloader to refresh Grafana's OAuth trust after changes. For Dex, Envoy
+OIDC/JWKS backends use an explicit trust reference watched by Envoy Gateway.
+External providers must be trusted by the workloads' system trust stores.
+Verification is never disabled.
 
 The public certificate is exported beside the installation inventory as
 `platform-certificate.crt`. Trust it manually on browsers and external clients.
@@ -461,8 +550,13 @@ network conditions that need operator verification.
 Conflict checks list live resources once per API-group-qualified type and namespace,
 and list Helm releases once per namespace. Namespaced lookups are skipped when the
 namespace does not exist; cluster-scoped resources from those charts are still
-checked. These read-only batches are reused only within that conflict check;
+checked. Resource kinds not yet served in any version of their API group are
+skipped, even when other kinds in the group already exist. These read-only batches
+are reused only within that conflict check;
 installation operations still fetch current resources before changing them.
+Recreated cluster-scoped and cross-namespace Helm resources are accepted only when
+their ownership metadata matches an unambiguous release recorded for the same
+component.
 The caller needs permission to list namespaces and the resource types being checked,
 including Secrets in existing target namespaces.
 Helm release lookups use explicit status filters compatible with Helm 3 and 4;
@@ -497,13 +591,17 @@ remain operator-managed and can stop installation; completed components stay
 installed. Use `component install librechat` for namespace, version, image or
 uploads-migration overrides; profile-wide installation uses defaults.
 
-The core install contains cert-manager, Gateway/AI Gateway, Dex,
+The core install contains cert-manager, Gateway/AI Gateway, managed Dex or
+external OIDC configuration,
 Prometheus/Grafana/Tempo, optional Spark GPU Operator, KServe and Zot.
-Top-level install also includes explicitly selected
-selected optional components (including LibreChat). Models remain separate: the CLI does
-not install model endpoints or their machine-authentication policy. Install the
-[Gateway API-key policy](authentication.md#machine-access-gateway-api-keys)
-with `kubectl apply -k models` and install the selected model packages separately.
+Top-level install also includes explicitly selected optional components
+(including LibreChat). Models remain separate from the core installation; use
+the CLI to install model endpoints and their machine-authentication policy.
+Install or reconcile the policy with
+`enkictl component install model-access -p profiles/customer/profile.yaml`,
+then install supported model endpoints with
+`enkictl model install <model> -p profiles/customer/profile.yaml`. See
+[model setup](cli.md#models) and [Gateway API-key authentication](authentication.md#machine-access-gateway-api-keys).
 
 ## Uninstall and purge
 

@@ -19,5 +19,3 @@ currently listed in the project; items without a priority remain unranked.
 - Configure platform-wide Envoy AI Gateway rate limiting and validate direct
   predictor bypass prevention. Machine-to-machine API-key authentication is
   implemented; see [machine access](docs/authentication.md#machine-access-gateway-api-keys).
-- Add tolerations to the NVIDIA GPU plugin so it does not run on CPU-only nodes
-  in the AKS deployment path. DGX Spark uses the GPU Operator instead.

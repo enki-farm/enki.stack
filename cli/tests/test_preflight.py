@@ -128,6 +128,14 @@ def test_existing_gpu_is_required(deployment):
         preflight(deployment)
 
 
+def test_no_gpu_mode_does_not_require_gpu(deployment):
+    deployment.profile.gpu = "none"
+    deployment.acting = [name for name in deployment.acting if name != "gpu-operator"]
+    deployment.components = [name for name in deployment.components if name != "gpu-operator"]
+    warnings = preflight(deployment)
+    assert not any("GPU bootstrap" in warning for warning in warnings)
+
+
 def test_permission_failure_is_explicit(deployment):
     deployment.runner.allowed = False
     with pytest.raises(StackError, match="permission"):
@@ -251,4 +259,13 @@ def test_partial_controller_install_does_not_require_gpu_or_storage(deployment):
     deployment.profile.gpu = "existing"
     warnings = preflight(deployment)
     assert not any(call[:2] == ("get", "storageclass") for call in deployment.runner.calls)
+    assert any("Tempo is absent" in warning for warning in warnings)
+
+
+def test_preflight_warns_when_optional_tempo_is_disabled(deployment):
+    deployment.components = ["certificates", "ai-gateway", "auth", "monitoring"]
+    deployment.profile.tempo = False
+
+    warnings = preflight(deployment)
+
     assert any("Tempo is absent" in warning for warning in warnings)

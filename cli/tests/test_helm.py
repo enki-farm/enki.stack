@@ -2,12 +2,51 @@
 
 from pathlib import Path
 
+import yaml
 from test_resources import assert_container_resources
 
-from enkictl.render import TRUST, Deployment
+from enkictl.components.librechat import CHART, CHART_VERSION, configure_librechat_values
+from enkictl.render import TRUST, Deployment, documents
 from enkictl.tools import Runner
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_librechat_values_render_distinct_instances():
+    runner = Runner("test-only-never-contact")
+    for tenant in ("acme", "other"):
+        namespace = f"tenant-{tenant}"
+        values = yaml.safe_load((ROOT / "k8s/librechat/values.yaml").read_text())
+        configure_librechat_values(
+            values,
+            namespace=namespace,
+            chat_origin=f"https://{tenant}.example.test",
+            bundler_origin=f"https://{tenant}.delivery.example.test",
+            preview_origin=f"https://preview.{tenant}.delivery.example.test",
+            preview_frame_source=f"https://*.{tenant}.delivery.example.test",
+            issuer="https://id.example.test",
+            client_id=f"{tenant}-client",
+            scope="openid email",
+            required_claim="tenant",
+            required_value=tenant,
+        )
+        rendered = documents(
+            runner.helm(
+                "template", "librechat", CHART, "--version", CHART_VERSION,
+                "--namespace", namespace, "-f", "-", data=yaml.safe_dump(values)
+            )
+        )
+        env = next(
+            doc["data"] for doc in rendered
+            if doc["kind"] == "ConfigMap"
+            and doc["metadata"]["name"] == "librechat-librechat-configenv"
+        )
+        assert env["DOMAIN_CLIENT"] == f"https://{tenant}.example.test"
+        assert env["OPENID_CLIENT_ID"] == f"{tenant}-client"
+        assert env["OPENID_REQUIRED_ROLE"] == tenant
+        assert env["REDIS_URI"] == (
+            f"redis://librechat-redis-streams.{namespace}.svc.cluster.local:6379"
+        )
 
 
 def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
@@ -27,12 +66,18 @@ def test_librechat_oidc_and_trust_render_with_pinned_chart(profile_path):
     assert pod_labels["app.kubernetes.io/name"] == "librechat-librechat"
     assert pod_labels["app.kubernetes.io/instance"] == "librechat"
     container = pod["containers"][0]
+    assert container["image"].endswith("/librechat:v0.8.9")
+    assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+    assert not any(
+        entry["name"] in {"MONGO_URI", "REDIS_PASSWORD"} for entry in container.get("env", [])
+    )
     env = next(
         doc["data"]
         for doc in addon.deployment.templates["librechat"]
         if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "librechat-librechat-configenv"
     )
     assert env["ALLOW_EMAIL_LOGIN"] == "false"
+    assert env["MONGO_URI"] == "mongodb://librechat-mongodb.librechat.svc.cluster.local:27017/LibreChat"
     assert env["USE_REDIS"] == "true"
     assert env["USE_REDIS_STREAMS"] == "true"
     assert env["REDIS_URI"] == "redis://librechat-redis-streams.librechat.svc.cluster.local:6379"
@@ -63,6 +108,21 @@ def test_pinned_helm_charts_render(config):
     deployment.runner.installation = "test-render-only"
     deployment.compose()
     deployment.render_charts("1.34.0")
+    rate_limit_config = next(
+        yaml.safe_load(value)
+        for doc in deployment.templates["eg"]
+        if doc["kind"] == "ConfigMap"
+        for value in doc.get("data", {}).values()
+        if isinstance(value, str) and "redis.ai-gateway-ratelimit.svc.cluster.local:6379" in value
+    )
+    assert rate_limit_config["rateLimit"] == {
+        "failClosed": True,
+        "timeout": "200ms",
+        "backend": {
+            "type": "Redis",
+            "redis": {"url": "redis.ai-gateway-ratelimit.svc.cluster.local:6379"},
+        },
+    }
     for name, docs in deployment.templates.items():
         # LLM configs are composable templates; a concrete LLMInferenceService supplies resources.
         docs = [doc for doc in docs if doc["kind"] != "LLMInferenceServiceConfig"]

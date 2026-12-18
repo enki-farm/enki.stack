@@ -110,6 +110,7 @@ class Installation:
 
     def plan(self) -> None:
         d = self.deployment
+        self.check_auth_mode()
         d.installed = {
             name
             for name, state in self.state["components"].items()
@@ -121,7 +122,34 @@ class Installation:
             if name in d.requested
             or self.state["components"].get(name, {}).get("status") != "installed"
         ]
+        if (
+            d.profile.gpu == "none"
+            and "monitoring" in d.acting
+            and any(
+                record.get("component") == "monitoring"
+                and record.get("name") in {"nvidia-process-exporter", "gpu-operator-dcgm"}
+                and record.get("status") in {"pending", "applied"}
+                for record in self.state["resources"]
+            )
+        ):
+            raise StackError(
+                "Changing monitoring to gpu: none requires uninstalling monitoring first; "
+                "retain its data and reinstall it with the updated profile"
+            )
         d.releases = [release for release in d.releases if release.component in d.acting]
+
+    def check_auth_mode(self) -> None:
+        state = self.state["components"].get("auth", {})
+        auth = self.config.profile.auth
+        if (
+            auth
+            and state.get("status") not in {None, "uninstalled", "purged"}
+            and state.get("provider", "dex") != auth.mode
+        ):
+            raise StackError(
+                "Changing authentication provider mode requires uninstalling auth and its "
+                "dependent components first; retain their data and back up credentials"
+            )
 
     def removal_targets(self, targets: list[str] | None = None) -> list[str]:
         active = [
@@ -155,6 +183,8 @@ class Installation:
         return self.runner.get(api_kind(doc), meta["name"], meta.get("namespace", ""))
 
     def bind(self, write: bool = False, configuration: bool = False) -> None:
+        if configuration:
+            self.check_auth_mode()
         cluster_uid = self.runner.json("get", "namespace", "kube-system")["metadata"]["uid"]
         previous = self.state.get("cluster_uid")
         if previous and previous != cluster_uid:
@@ -208,9 +238,14 @@ class Installation:
             self.state["cluster_uid"] = cluster_uid
             self.state["platform"] = self.config.profile.platform
             for name in self.deployment.acting:
-                self.state["components"].setdefault(name, {"status": "new"})["topology"] = (
-                    topologies[name]
-                )
+                state = self.state["components"].setdefault(name, {"status": "new"})
+                if (
+                    name == "auth"
+                    and self.config.profile.auth
+                    and state.get("status") in {None, "new", "uninstalled", "purged"}
+                ):
+                    state["provider"] = self.config.profile.auth.mode
+                state["topology"] = topologies[name]
             self.save()
             self.apply(
                 resource(
@@ -248,12 +283,24 @@ class Installation:
             labels = live["metadata"].get("labels", {})
             annotations = live["metadata"].get("annotations", {})
             release = record.get("release")
+            release_namespaces = {
+                item["namespace"]
+                for item in self.state["releases"]
+                if item["name"] == release and item.get("component") == record.get("component")
+            }
+            release_namespace_matches = (
+                len(release_namespaces) == 1
+                and annotations.get("meta.helm.sh/release-namespace") in release_namespaces
+                if release_namespaces
+                else bool(record["namespace"])
+                and annotations.get("meta.helm.sh/release-namespace") == record["namespace"]
+            )
             same_helm_release = bool(
                 release
                 and labels.get("app.kubernetes.io/managed-by") == "Helm"
-                and labels.get("app.kubernetes.io/instance") == release
+                and labels.get("app.kubernetes.io/instance") in (None, release)
                 and annotations.get("meta.helm.sh/release-name") == release
-                and annotations.get("meta.helm.sh/release-namespace") == record["namespace"]
+                and release_namespace_matches
             )
             same_generated_component = bool(
                 record.get("phase") == "generated"
@@ -277,6 +324,7 @@ class Installation:
         }
         resources: dict[tuple[str, str], dict[str, dict]] = {}
         releases: dict[str, list[dict]] = {}
+        served_kinds: dict[str, set[str]] = {}
 
         def lookup(doc: dict) -> dict | None:
             meta = doc.get("metadata", doc)
@@ -285,7 +333,22 @@ class Installation:
                 return None
             if self.versions is None:
                 self.discover()
-            if doc["apiVersion"] not in self.versions:
+            requested_version = doc["apiVersion"]
+            group = requested_version.rpartition("/")[0]
+            versions = sorted(
+                (version for version in self.versions if version.rpartition("/")[0] == group),
+                key=lambda version: version != requested_version,
+            )
+            for version in versions:
+                if version not in served_kinds:
+                    endpoint = f"/apis/{version}" if "/" in version else f"/api/{version}"
+                    discovery = self.runner.json("get", f"--raw={endpoint}")
+                    served_kinds[version] = {
+                        item["kind"] for item in discovery["resources"] if "/" not in item["name"]
+                    }
+                if doc["kind"] in served_kinds[version]:
+                    break
+            else:
                 return None
             key = (api_kind(doc), namespace)
             if key not in resources:
@@ -351,7 +414,7 @@ class Installation:
             self.verify_dependency(name, lookup=lookup)
 
     def verify_dependency(
-        self, name: str, *, lookup: Callable[[dict], dict | None] | None = None
+        self, name: str, *, lookup: Callable[[dict], dict | None] | None = None, wait: bool = True
     ) -> None:
         records = [
             record
@@ -369,7 +432,17 @@ class Installation:
                 raise StackError(f"Dependency {name} is missing resources; reinstall it")
             self.check_owned(record, live)
             live_resources.append(live)
-        self.wait_resources(live_resources)
+        if name == "auth" and self.config.profile.auth and self.config.profile.auth.external:
+            expected = dump(self.config.profile.auth.external.model_dump())
+            if not any(
+                item.get("kind") == "ConfigMap"
+                and item.get("metadata", {}).get("name") == "external-oidc-provider"
+                and item.get("data", {}).get("provider.yaml") == expected
+                for item in live_resources
+            ):
+                raise StackError("External OIDC configuration changed; reconcile auth first")
+        if wait:
+            self.wait_resources(live_resources)
 
     @staticmethod
     def shared_crd(desired: dict, live: dict) -> None:
@@ -410,6 +483,9 @@ class Installation:
             item
             for name in self.deployment.acting
             if name in REGISTRY
+            if not (
+                name == "auth" and self.config.profile.auth and self.config.profile.auth.external
+            )
             for item in REGISTRY[name].secret_names
         ]
 
@@ -422,6 +498,11 @@ class Installation:
             for name in self.deployment.acting
             if name in REGISTRY
             for key in REGISTRY[name].required_credentials
+            if not (
+                self.config.profile.auth
+                and self.config.profile.auth.external
+                and owners[key] == "auth"
+            )
         }
 
     def default_namespace(self, doc: dict, namespace: str) -> str:
@@ -632,6 +713,7 @@ class Installation:
         for client, title in (("librechat", "LibreChat"), ("bundler", "bundler"), ("zot", "Zot")):
             if (
                 "auth" in self.deployment.acting
+                and not (self.config.profile.auth and self.config.profile.auth.external)
                 and client not in self.state["credentials"]
                 and not generated.get(client)
             ):
@@ -802,6 +884,11 @@ class Installation:
                 namespace
                 for name in self.deployment.acting
                 for namespace in REGISTRY[name].namespaces
+                if not (
+                    name == "auth"
+                    and self.config.profile.auth
+                    and self.config.profile.auth.external
+                )
             }
         )
         self.component = None
@@ -843,6 +930,8 @@ class Installation:
             if self.component not in self.deployment.acting:
                 continue
             self.state["components"][self.component]["status"] = "installing"
+            if self.component == "auth" and self.config.profile.auth:
+                self.state["components"]["auth"]["provider"] = self.config.profile.auth.mode
             self.state["phase"] = phase
             self.save()
             component_spec = REGISTRY[self.component]
@@ -850,7 +939,10 @@ class Installation:
                 self.credentials(self.component)
             # Resource defaults must exist before Helm creates operator-managed pods.
             for doc in self.deployment.resources[phase]:
-                if phase == "gateway-controller" or doc["kind"] == "LimitRange":
+                if (
+                    phase == "gateway-controller"
+                    or doc["kind"] in {"ConfigMap", "LimitRange"}
+                ):
                     self.apply(doc, phase)
             for release in self.deployment.releases:
                 if release.phase == phase:
@@ -860,7 +952,7 @@ class Installation:
                 docs = [
                     doc
                     for doc in self.deployment.resources[phase]
-                    if doc["kind"] != "LimitRange"
+                    if doc["kind"] not in {"ConfigMap", "LimitRange"}
                 ]
                 docs = sorted(docs, key=lambda d: d["kind"] != "CustomResourceDefinition")
                 for doc in docs:
@@ -1221,6 +1313,10 @@ class Installation:
     def uninstall_component(self, name: str, purge: bool = False) -> list[str]:
         from enkictl.components.apps import REGISTRY as OPTIONAL_COMPONENTS
 
+        if name == "model-embedding" and self.state["components"].get("librechat", {}).get(
+            "status"
+        ) not in {None, "uninstalled", "purged"}:
+            raise StackError("Cannot remove the embedding model while LibreChat is installed")
         for dependent, spec in OPTIONAL_COMPONENTS.items():
             if name in spec.dependencies and self.state["components"].get(dependent, {}).get(
                 "status"
@@ -1240,6 +1336,15 @@ class Installation:
         if component_state.get("status") in {"uninstalled", "purged"}:
             if not purge:
                 raise StackError(f"Component {name} is already uninstalled")
+        if name == "model-access":
+            routes = self.runner.json(
+                "get", "httproutes.gateway.networking.k8s.io", "-n", "inference",
+                "-l", "require-api-key=true",
+            )["items"]
+            if routes:
+                raise StackError(
+                    "Cannot remove model access policy while API-key-protected routes exist"
+                )
         component_state["status"] = "uninstalling"
         self.component = owner
         self.save()

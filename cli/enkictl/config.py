@@ -5,6 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import yaml
@@ -81,7 +82,57 @@ class ACMETLS(StrictModel):
 TLS = Annotated[SelfSignedTLS | ACMETLS, Field(discriminator="mode")]
 
 
+class ExternalOIDC(StrictModel):
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+    userinfo_endpoint: str
+    jwks_uri: str
+    scopes: str = "openid profile email groups"
+    clients: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator(
+        "issuer", "authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"
+    )
+    @classmethod
+    def https_url(cls, value: str, info) -> str:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or (info.field_name == "issuer" and parsed.query)
+            or parsed.fragment
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError("must be an HTTPS URL without credentials or fragment")
+        try:
+            _ = parsed.port
+        except ValueError:
+            raise ValueError("invalid HTTPS URL port") from None
+        return value
+
+    @field_validator("scopes")
+    @classmethod
+    def openid_scope(cls, value: str) -> str:
+        if "openid" not in value.split():
+            raise ValueError("scopes must include openid")
+        return value
+
+    @field_validator("clients")
+    @classmethod
+    def client_ids(cls, value: dict[str, str]) -> dict[str, str]:
+        if set(value) - {"grafana", "zot", "librechat", "bundler"} or any(
+            not client.strip() for client in value.values()
+        ):
+            raise ValueError("invalid OIDC client names or empty client IDs")
+        return value
+
+
 class Auth(StrictModel):
+    mode: Literal["dex", "external"] = "dex"
+    external: ExternalOIDC | None = None
     connector: str = "connector.yaml"
     access_group: str = Field(
         default="", validation_alias=AliasChoices("access_group", "hub_group")
@@ -90,6 +141,12 @@ class Auth(StrictModel):
     zot_group: str = ""
     grafana_viewer_group: str = ""
     grafana_admin_group: str = ""
+
+    @model_validator(mode="after")
+    def provider(self) -> Self:
+        if (self.mode == "external") != (self.external is not None):
+            raise ValueError("external OIDC settings are required only in external mode")
+        return self
 
     @field_validator(
         "access_group", "chat_group", "zot_group", "grafana_viewer_group", "grafana_admin_group"
@@ -105,10 +162,11 @@ class Auth(StrictModel):
 
 class Profile(StrictModel):
     schema_version: Literal[1] = 1
-    platform: Literal["dgx-spark", "aks"]
+    platform: Literal["dgx-spark"]
     context: Annotated[str, Field(min_length=1)]
     domain: str | None = None
-    gpu: Literal["operator", "existing"] = "existing"
+    gpu: Literal["operator", "existing", "none"] = "existing"
+    tempo: bool = True
     auth: Auth | None = None
     tls: TLS | None = None
 
@@ -121,8 +179,6 @@ class Profile(StrictModel):
     def compatible(self) -> Self:
         if self.domain:
             domain_name(f"grafana.{self.domain}")
-        if self.platform == "aks" and self.gpu != "existing":
-            raise ValueError("AKS requires existing GPU management")
         if isinstance(self.tls, ACMETLS) and self.domain:
             if not (
                 self.domain == self.tls.dns_zone or self.domain.endswith("." + self.tls.dns_zone)
@@ -137,11 +193,12 @@ class Profile(StrictModel):
 
     @property
     def storage_class(self) -> str:
-        return "local-path" if self.platform == "dgx-spark" else "managed-csi"
+        return "local-path"
 
 
 class Secrets(StrictModel):
     connector: dict[str, str] = Field(default_factory=dict)
+    external_oidc: dict[str, str] = Field(default_factory=dict)
     cloudflare_api_token: str | None = None
     azure_client_secret: str | None = None
     generated: dict[str, str] = Field(default_factory=dict)
@@ -260,19 +317,20 @@ class Configuration:
         self.references = set()
         if "auth" in components:
             if not self.profile.auth:
-                raise StackError("auth requires an auth configuration and connector")
-            connector_path = (self.path.parent / self.profile.auth.connector).resolve()
-            connector = read_yaml(connector_path)
-            validate_connector(connector)
-            self.connector = connector
-            self.references = set(REFERENCE.findall(dump(connector)))
+                raise StackError("auth requires an authentication configuration")
+            if self.profile.auth.mode == "dex":
+                connector_path = (self.path.parent / self.profile.auth.connector).resolve()
+                connector = read_yaml(connector_path)
+                validate_connector(connector)
+                self.connector = connector
+                self.references = set(REFERENCE.findall(dump(connector)))
 
     def validate(self) -> None:
         p = self.profile
         if any(name != "gpu-operator" for name in self.components):
             if not p.domain or not p.tls:
                 raise StackError("Selected components require domain and tls configuration")
-        if "gpu-operator" in self.components and (p.platform != "dgx-spark" or p.gpu != "operator"):
+        if "gpu-operator" in self.components and p.gpu != "operator":
             raise StackError("gpu-operator requires dgx-spark with gpu: operator")
         for component, field in (("monitoring", "grafana_viewer_group"),):
             if component in self.components and (not p.auth or not getattr(p.auth, field)):
@@ -281,6 +339,13 @@ class Configuration:
             not p.auth or not (p.auth.zot_group or p.auth.access_group)
         ):
             raise StackError("zot requires auth.zot_group or auth.access_group")
+        if p.auth and p.auth.external:
+            clients = {
+                name
+                for component, name in (("monitoring", "grafana"), ("zot", "zot"))
+                if component in self.components
+            }
+            self.validate_external_clients(clients)
         missing = sorted(
             key for key in self.references if not self.secrets.connector.get(key, "").strip()
         )
@@ -310,6 +375,22 @@ class Configuration:
             )
         ):
             raise StackError("Replace the example domain before deployment")
+
+    def validate_external_clients(self, clients: set[str]) -> None:
+        auth = self.profile.auth
+        if not auth or not auth.external:
+            raise StackError("External OIDC configuration is required")
+        for name in sorted(clients):
+            client_id = auth.external.clients.get(name, "")
+            secret = self.secrets.external_oidc.get(name, "")
+            if not client_id.strip() or not secret.strip():
+                raise StackError(f"External OIDC requires a client ID and secret for {name}")
+            if any(
+                marker in value
+                for value in (client_id, secret)
+                for marker in ("REPLACE_ME", "CHANGE_ME")
+            ):
+                raise StackError(f"Replace the external OIDC {name} placeholders")
 
     def save_secrets(self) -> None:
         private_write(self.secret_path, dump(self.secrets.model_dump(exclude_none=True)))

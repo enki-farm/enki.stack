@@ -54,6 +54,8 @@ class Cluster:
                         ("CustomResourceDefinition", "customresourcedefinitions"),
                         ("Deployment", "deployments"),
                         ("Namespace", "namespaces"),
+                        ("ClusterRole", "clusterroles"),
+                        ("Widget", "widgets"),
                     )
                 ]
             }
@@ -301,7 +303,11 @@ def test_conflicts_batches_by_type_and_namespace(conflict_installation, monkeypa
     monkeypatch.setattr(cluster, "get", get)
     installation.conflicts()
 
-    lists = [call[1] for call in cluster.calls if call[0] == "read"]
+    lists = [
+        call[1]
+        for call in cluster.calls
+        if call[0] == "read" and not call[1][1].startswith("--raw=")
+    ]
     assert lists == [
         ("get", "namespace", "kube-system"),
         ("get", "namespaces"),
@@ -442,6 +448,55 @@ def test_conflicts_skips_unserved_api_versions(conflict_installation):
         ("get", "namespace", "kube-system"),
         ("get", "namespaces"),
     ]
+
+
+def test_conflicts_skips_missing_kind_in_served_api_version(conflict_installation, monkeypatch):
+    installation = conflict_installation
+    cluster = installation.runner
+    cluster.put(resource("Namespace", "monitoring"))
+    installation.versions = {"monitoring.coreos.com/v1"}
+    installation.deployment.resources["monitoring"] = [
+        resource("ServiceMonitor", "missing", "monitoring", apiVersion="monitoring.coreos.com/v1"),
+        resource("PodMonitor", "present", "monitoring", apiVersion="monitoring.coreos.com/v1"),
+    ]
+    original_json = cluster.json
+
+    def read(*args):
+        if args == ("get", "--raw=/apis/monitoring.coreos.com/v1"):
+            return {"resources": [{"name": "podmonitors", "kind": "PodMonitor"}]}
+        return original_json(*args)
+
+    monkeypatch.setattr(cluster, "json", read)
+    installation.conflicts()
+
+    assert ("read", ("get", "servicemonitor.monitoring.coreos.com", "-n", "monitoring")) not in (
+        cluster.calls
+    )
+    assert ("read", ("get", "podmonitor.monitoring.coreos.com", "-n", "monitoring")) in (
+        cluster.calls
+    )
+
+
+def test_conflicts_checks_kind_served_by_another_version(conflict_installation, monkeypatch):
+    installation = conflict_installation
+    cluster = installation.runner
+    cluster.put(resource("Namespace", "monitoring"))
+    installation.versions = {"monitoring.coreos.com/v1", "monitoring.coreos.com/v1beta1"}
+    doc = resource("ServiceMonitor", "foreign", "monitoring", apiVersion="monitoring.coreos.com/v1")
+    installation.deployment.resources["monitoring"] = [doc]
+    cluster.put(doc)
+    original_json = cluster.json
+
+    def read(*args):
+        if args == ("get", "--raw=/apis/monitoring.coreos.com/v1"):
+            return {"resources": []}
+        if args == ("get", "--raw=/apis/monitoring.coreos.com/v1beta1"):
+            return {"resources": [{"name": "servicemonitors", "kind": "ServiceMonitor"}]}
+        return original_json(*args)
+
+    monkeypatch.setattr(cluster, "json", read)
+    with pytest.raises(StackError, match="Foreign resource conflict: ServiceMonitor/foreign"):
+        installation.conflicts()
 
 
 @pytest.mark.parametrize("compatible", [False, True])
@@ -632,6 +687,109 @@ def test_replaced_helm_resource_with_matching_release_is_owned(installation):
     live["metadata"]["uid"] = "replacement"
 
     installation.check_owned(record, live)
+
+
+@pytest.mark.parametrize(
+    ("release_records", "live_namespace", "accepted"),
+    [
+        ([("gateway", "envoy-gateway-system")], "envoy-gateway-system", True),
+        ([("gateway", "envoy-gateway-system")], "other-namespace", False),
+        ([], "envoy-gateway-system", False),
+        ([("other-component", "envoy-gateway-system")], "envoy-gateway-system", False),
+        (
+            [("gateway", "envoy-gateway-system"), ("gateway", "other-namespace")],
+            "envoy-gateway-system",
+            False,
+        ),
+    ],
+)
+def test_replaced_cluster_scoped_helm_resource_checks_recorded_release_namespace(
+    installation, release_records, live_namespace, accepted
+):
+    installation.component = "gateway"
+    installation.apply(resource("ClusterRole", "gateway-role"), "gateway-controller")
+    record = installation.state["resources"][0]
+    record["release"] = "eg"
+    installation.state["releases"] = [
+        {"name": "eg", "namespace": namespace, "component": component}
+        for component, namespace in release_records
+    ]
+    live = installation.runner.objects[("clusterrole", "", "gateway-role")]
+    live["metadata"]["labels"].update(
+        {"app.kubernetes.io/managed-by": "Helm", "app.kubernetes.io/instance": "eg"}
+    )
+    live["metadata"]["annotations"] = {
+        "meta.helm.sh/release-name": "eg",
+        "meta.helm.sh/release-namespace": live_namespace,
+    }
+    live["metadata"]["uid"] = "replacement"
+
+    if accepted:
+        installation.check_owned(record, live)
+    else:
+        with pytest.raises(StackError, match="Resource was replaced"):
+            installation.check_owned(record, live)
+
+
+@pytest.mark.parametrize(
+    ("live_namespace", "accepted"),
+    [("observability", True), ("kube-system", False), ("other", False)],
+)
+def test_replaced_helm_resource_in_different_namespace_checks_recorded_release(
+    installation, live_namespace, accepted
+):
+    installation.component = "monitoring"
+    installation.apply(resource("Service", "coredns", "kube-system"), "monitoring")
+    record = installation.state["resources"][0]
+    record["release"] = "kube-prometheus-stack"
+    installation.state["releases"] = [
+        {"name": "kube-prometheus-stack", "namespace": "observability", "component": "monitoring"}
+    ]
+    live = installation.runner.objects[("service", "kube-system", "coredns")]
+    live["metadata"]["labels"].update(
+        {
+            "app.kubernetes.io/managed-by": "Helm",
+            "app.kubernetes.io/instance": "kube-prometheus-stack",
+        }
+    )
+    live["metadata"]["annotations"] = {
+        "meta.helm.sh/release-name": "kube-prometheus-stack",
+        "meta.helm.sh/release-namespace": live_namespace,
+    }
+    live["metadata"]["uid"] = "replacement"
+
+    if accepted:
+        installation.check_owned(record, live)
+    else:
+        with pytest.raises(StackError, match="Resource was replaced"):
+            installation.check_owned(record, live)
+
+
+@pytest.mark.parametrize(("instance", "accepted"), [(None, True), ("other", False)])
+def test_replaced_helm_resource_instance_label_is_optional_but_must_match(
+    installation, instance, accepted
+):
+    installation.component = "gateway"
+    installation.apply(
+        resource("ValidatingAdmissionPolicy", "gateway-policy", "gateway"), "gateway"
+    )
+    record = installation.state["resources"][0]
+    record["release"] = "eg"
+    live = installation.runner.objects[("validatingadmissionpolicy", "gateway", "gateway-policy")]
+    live["metadata"]["labels"]["app.kubernetes.io/managed-by"] = "Helm"
+    if instance is not None:
+        live["metadata"]["labels"]["app.kubernetes.io/instance"] = instance
+    live["metadata"]["annotations"] = {
+        "meta.helm.sh/release-name": "eg",
+        "meta.helm.sh/release-namespace": "gateway",
+    }
+    live["metadata"]["uid"] = "replacement"
+
+    if accepted:
+        installation.check_owned(record, live)
+    else:
+        with pytest.raises(StackError, match="Resource was replaced"):
+            installation.check_owned(record, live)
 
 
 def test_replaced_helm_resource_from_different_release_is_refused(installation):

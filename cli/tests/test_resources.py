@@ -55,7 +55,6 @@ def test_authored_workload_resources():
         "k8s/librechat",
         "k8s/nemo-guardrails",
         "k8s/searxng",
-        "k8s/aks",
         "k8s/cert-manager",
         "k8s/dex",
         "k8s/monitoring",

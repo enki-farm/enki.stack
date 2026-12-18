@@ -1,13 +1,13 @@
 # Authentication
 
 For fresh CLI deployments, use the [profile-driven CLI](cli.md): it collects
-active application groups, accepts GitHub/Entra or arbitrary Dex connectors,
-and stores supplied/generated credentials in ignored local `secrets.yaml`.
-The CLI manages Dex login for Grafana, Zot and the LibreChat component.
+active application groups, accepts GitHub/Entra or arbitrary Dex connectors, or
+a direct external OIDC provider, and stores credentials in ignored local
+`secrets.yaml`. The CLI manages login for Grafana, Zot and LibreChat.
 
 ## Zot
 
-The Zot UI at `https://zot-ui.<domain>` uses Dex client `zot` and requires
+The Zot UI at `https://zot-ui.<domain>` uses the configured OIDC client and requires
 `auth.zot_group` (falling back to `auth.access_group`) in the verified `groups`
 claim. Group members have read-only access to `models/**`; OCI publishing and
 pulling use the separate Basic-authenticated `zot.<domain>/v2` endpoint.
@@ -16,13 +16,13 @@ Reconcile `auth` before Zot when upgrading an existing deployment. See the
 
 ## LibreChat
 
-LibreChat uses Dex client `librechat` and callback
-`https://chat.<domain>/oauth/openid/callback`. The `auth` component registers
-this client and owns its stable secret. LibreChat requires the installed `auth`
-component and copies the client credential from `dex/dex-secrets` into its
-managed application Secret; it does not rotate the Dex credential.
+LibreChat uses callback `https://chat.<domain>/oauth/openid/callback` and
+requires the installed `auth` component. In Dex mode, `auth` registers the
+`librechat` client and owns its stable secret, which LibreChat copies from
+`dex/dex-secrets`. In external mode, the provider's client credential is copied
+from the private profile secrets. Neither mode automatically rotates credentials.
 
-Login automatically redirects to Dex using PKCE, state and nonce. Email/password
+Login automatically redirects to the configured provider using PKCE, state and nonce. Email/password
 login, local registration and public shared links are disabled. Social
 registration is enabled only for the OpenID provider, and access requires the
 `groups` ID-token claim to contain `auth.chat_group`, falling back to
@@ -31,7 +31,7 @@ rather than allowing unrestricted access.
 GitHub group claims include the organization prefix (for example,
 `enki-farm:core`, not `core`); use the exact claim emitted by the connector.
 
-To upgrade an existing CLI deployment that predates the LibreChat client:
+To upgrade an existing Dex deployment that predates the LibreChat client:
 
 ```bash
 enkictl component install auth -p profiles/customer/profile.yaml
@@ -45,22 +45,23 @@ mount the platform trust bundle into LibreChat via `NODE_EXTRA_CA_CERTS`;
 TLS verification is never disabled. Complete the provider login in a browser
 to verify both member and nonmember access after deployment.
 
-Artifact previews use a separate Dex client `bundler` with callback
+Artifact previews use a separate OIDC client `bundler` with callback
 `https://bundler.<domain>/oauth2/callback`. The LibreChat component provisions a
 ClusterIP bundler Service and protects its React and wildcard static-preview
 routes with Envoy OIDC/JWT, enforcing the same chat group. Cookies are scoped
 only to `bundler.<domain>` and its children, never the base domain. Users must
 first visit that origin in a top-level tab to establish the bundler session.
-The `auth` component owns its stable client credential; existing installations
-must reconcile `certificates` and `auth` before reinstalling LibreChat.
+In Dex mode, the `auth` component owns its stable client credential; existing
+installations must reconcile `certificates` and `auth` before reinstalling LibreChat.
 See [artifact setup and browser checks](../k8s/librechat/README.md#self-hosted-artifacts).
 
 ## Status And Scope
 
-Dex v2.44.0 is the OIDC issuer for Grafana, Zot and LibreChat. Dex trusts exactly one
-upstream identity provider through a connector. Dex lives in `k8s/dex`; the
-`auth` component provisions it independently, while consumers provision their
-own credential copies and routes.
+By default, Dex v2.44.0 is the OIDC issuer for Grafana, Zot and LibreChat and
+trusts one upstream provider through a connector. Alternatively, the `auth`
+component can configure a direct external OIDC provider without deploying Dex.
+Consumers provision their own credential copies and routes. There is no
+unauthenticated application mode.
 
 **Model authentication is separate from Dex.** Machine-to-machine API-key
 authentication is implemented by the shared model SecurityPolicy described
@@ -68,9 +69,9 @@ authentication is implemented by the shared model SecurityPolicy described
 separately from the core CLI before exposing model routes. Dex model-token
 acceptance remains gated; it is not required for API-key authentication.
 
-## Why Dex In Front Of The Provider
+## Choosing A Provider
 
-Even with a single provider, apps should not talk to it directly:
+Dex provides an identity broker between applications and a provider:
 
 - Changing provider (or adding a second one) is a connector swap in Dex. The
   apps, their client IDs, redirect URIs and role mappings stay untouched.
@@ -78,14 +79,15 @@ Even with a single provider, apps should not talk to it directly:
   trusts the same Dex issuer, so every app shares one identity and group model.
 - Group names are normalized once, in the connector, instead of per app.
 
-The cost is one small, single-replica service (see Operations).
+The cost is one small, single-replica service (see Operations). Select
+`external` in the wizard to connect applications to an OIDC provider directly.
 
 ## Prerequisites
 
 - Python 3.12+, kubectl, Helm and a cluster with installation permissions.
-- The platform StorageClass for Dex's 1Gi ReadWriteOnce PVC.
-- DNS/network access to HTTPS hostnames for Dex and the selected core apps.
-- One configured identity-provider connector.
+- The platform StorageClass for Dex's 1Gi ReadWriteOnce PVC when using Dex.
+- DNS/network access to the identity provider and selected application HTTPS hostnames.
+- One configured identity provider and the client registrations described below.
 
 The shared Gateway accepts HTTPS only on port 443 and requires the
 `envoy-ai-gateway-system/enki-platform-tls` Secret before its listener can
@@ -102,8 +104,8 @@ Three files beside the selected profile describe deployment intent.
 | File | Purpose |
 |---|---|
 | `profile.yaml` | Domain, TLS settings and selected app authorization groups |
-| `connector.yaml` | The one upstream provider; credentials referenced as `$NAME` |
-| `secrets.yaml` (ignored, mode 0600) | Supplied connector/solver and generated application credentials |
+| `connector.yaml` | Dex mode only: the upstream provider; credentials referenced as `$NAME` |
+| `secrets.yaml` (ignored, mode 0600) | Connector or external OIDC secrets, solver and generated credentials |
 
 The profile holds no secrets. Group values are written exactly as the connector
 emits them, because the apps match on the `groups` claim:
@@ -119,6 +121,41 @@ values under `connector` in `secrets.yaml`. Dex receives them through
 `dex/dex-secrets` and expands references at startup. Stable application client
 secrets are generated by the auth component; consumer namespaces, database
 secrets and registry credentials are created only when their components install.
+
+## Direct External OIDC
+
+Choose `external` at the identity-provider prompt. The wizard asks for the
+issuer, authorization, token, userinfo and JWKS URLs, scopes, and a client ID
+and secret for each selected application. Copy the URLs from the provider's OIDC
+discovery document; do not assume endpoint paths. Endpoints must use HTTPS and
+a certificate trusted by the workloads' system trust stores. Platform
+self-signed TLS does not configure trust for an external provider.
+
+Register separate confidential OIDC clients with these redirect URIs:
+
+| Client | Redirect URI |
+|---|---|
+| `grafana` | `https://grafana.<domain>/login/generic_oauth` |
+| `zot` | `https://zot-ui.<domain>/oauth2/callback` and `https://zot-ui.<domain>/zot/auth/callback/oidc` |
+| `librechat` | `https://chat.<domain>/oauth/openid/callback` |
+| `bundler` | `https://bundler.<domain>/oauth2/callback` |
+
+Clients must support authorization code flow and PKCE. The provider must issue
+ID tokens with the configured application client ID as audience and a `groups`
+claim containing the exact configured group values. Include the provider's
+required scopes; the default is `openid profile email groups`. Grafana also
+uses the configured userinfo endpoint. Test both authorized and unauthorized
+users; access remains denied when required groups are absent.
+
+The `auth` component remains a required logical dependency, but external mode
+creates only a provider configuration marker, not a Dex deployment or connector.
+Client secrets are stored under `external_oidc` in `secrets.yaml`, not in the
+profile. Reconcile `auth` before installing a consumer after changing provider
+settings or adding client IDs. Changing between Dex and external mode requires
+uninstalling `auth` and its dependents first; back up credentials and retain
+persistent data. In-place provider-mode migration is not supported. Retained
+consumer Secrets must be reconciled with the new provider credentials explicitly;
+the CLI refuses to rotate mismatched credentials automatically.
 
 ## Connectors
 
@@ -186,7 +223,7 @@ enkictl init --component auth -p profiles/customer/profile.yaml
 enkictl validate auth -p profiles/customer/profile.yaml --render
 ```
 
-After configuring DNS and connector credentials:
+After configuring DNS and provider credentials:
 
 ```bash
 enkictl component install auth -p profiles/customer/profile.yaml --dry-run
@@ -195,14 +232,14 @@ enkictl init --component monitoring -p profiles/customer/profile.yaml
 enkictl component install monitoring -p profiles/customer/profile.yaml
 ```
 
-Select `aks` or `dgx-spark` in the profile. Fixed component namespaces and release
-names are retained. The no-target core install includes auth automatically.
+The profile targets DGX Spark. Fixed component namespaces and release names are
+retained. The no-target core install includes auth automatically.
 Fresh installations only are supported; no old resources are silently adopted.
 
 Secrets are submitted to Kubernetes through stdin, not command-line arguments.
-Dex settings live in the `dex/dex-config` ConfigMap (no secrets) and the
-`dex/dex-secrets` Secret; each app receives only its own `oidc-credentials`
-Secret. Stored client credentials are preserved on reruns and consumer
+In Dex mode, settings live in the `dex/dex-config` ConfigMap (no secrets) and the
+`dex/dex-secrets` Secret. Consumers receive their own client credentials.
+Stored client credentials are preserved on reruns and consumer
 removal/reinstallation; missing local generated values must be restored rather
 than regenerated against retained data.
 
@@ -256,8 +293,9 @@ reconcile `auth`; restart Dex to consume changed environment values.
 Client-secret rotation needs a
 coordinated Dex and app rollout; no automatic rotation workflow is supplied.
 Only reconcile auth while the connector's secrets and provider are available.
-Add login rate limiting at the public entry point before production exposure;
-no rate-limit service is installed for the login endpoints.
+Add a login-specific rate-limit policy at the public entry point before
+production exposure; the shared gateway installation does not configure one
+for login endpoints.
 
 Grafana grants organization Admin, not global server Admin. Normal basic login is
 disabled. Emergency recovery requires Kubernetes administrative access and an
@@ -306,57 +344,59 @@ credential paths; the Dex foundation does not enable model OAuth access.
 
 Source anchors: [Dex token implementation](https://github.com/dexidp/dex/blob/v2.44.0/server/oauth2.go),
 [Dex supported grants](https://github.com/dexidp/dex/blob/v2.44.0/server/server.go),
-[LibreChat role checks](https://github.com/danny-avila/LibreChat/blob/v0.8.8/api/strategies/openidStrategy.js).
+[LibreChat role checks](https://github.com/LibreChat-AI/LibreChat/blob/v0.8.9/api/strategies/openidStrategy.js).
 
 ## Machine Access (Gateway API Keys)
 
 Dex covers people. Machine and developer-tool callers (in-cluster agents, CI,
 IDE tools, OpenAI SDK scripts) use static API keys enforced by Envoy Gateway.
 **The missing machine-to-machine authentication implementation is resolved.**
-The shared [SecurityPolicy](../models/securitypolicy_ai_api-key.yaml),
+The shared [SecurityPolicy](../models/shared/securitypolicy_ai_api-key.yaml),
 `inference/ai-subdomain-apikey-policy`, selects HTTPRoutes in `inference` with
-`require-api-key: "true"`. All model ingress route manifests carry this label,
-including the coding/default AIGatewayRoute and the direct `/laya` HTTPRoute.
+`require-api-key: "true"`. The supported default model's AIGatewayRoute carries
+this label.
 AI Gateway propagates the AIGatewayRoute label to its generated HTTPRoute.
 The policy uses the `ai-gateway-apikeys` Secret, extracts `Authorization`,
 forwards the authenticated client ID as `x-client-id`, and sanitizes the key
 before forwarding. This keeps the Dex model-access gate above intact.
 
-The [model Kustomization](../models/kustomization.yaml) installs the policy and
-generates its Secret from ignored `models/.env`. Use one `<clientID>=<key>`
-entry per caller, with strong generated keys, and restrict the file to mode
-0600. Do not commit credentials. From the repository root, after configuring
-the file:
+The CLI installs the policy and its Secret as the shared `model-access`
+component. Add one client ID and strong key per caller under
+`components.model-access` in the profile's `secrets.yaml`; restrict that file
+to mode 0600 and do not commit it. Existing `models/.env` entries can be
+transferred to that mapping. See [model setup](cli.md#models). Then run:
 
 ```bash
-chmod 600 models/.env
-kubectl apply -k models
+enkictl model install default -p profiles/customer/profile.yaml
 ```
 
-Install selected model packages separately. A route label alone does not enforce
+Reconcile key changes with `enkictl component install model-access -p <profile>`.
+A route label alone does not enforce
 authentication if the shared policy and Secret are absent. Clients send
 `Authorization: Bearer <gateway-api-key>` over HTTPS; configure LibreChat and
 other callers with their assigned Gateway key, not an upstream provider key.
-The core CLI does not install these model resources.
+Model removal retains the shared policy and Secret.
 
 On 2026-11-11, Spark reported this policy as `Accepted=True`. All three deployed
 HTTPRoutes (`fast-model`, `external-openai`, `agents-librechat`) had the matching
 label. Requests for `fast`, `gpt-6-luna` and `nagra_qa` returned 401 with both
 missing and invalid keys. Coding/default and `/laya` were not deployed during
 that check; their manifest labels do not constitute live verification.
-Valid-key success was not re-tested in this check. Platform-wide rate limiting,
-LibreChat credential-forwarding acceptance and direct predictor bypass
-prevention remain separate validation/hardening work.
+Valid-key success was not re-tested in this check. The gateway installs the
+Redis-backed rate-limit service, but does not apply per-route budgets by
+default. LibreChat credential-forwarding acceptance and direct predictor
+bypass prevention remain separate validation/hardening work.
 
 ### Historical Rate-Limited Alias Checks
 
-The optional [rate-limited alias installer](../scripts/install-rate-limited-model-example.sh)
-supplied a narrowly scoped implementation for AgentRouter v1.2.0 and Envoy
-Gateway v1.9.2. Its two demo clients each receive 1,000 total tokens per minute,
-using a trusted forwarded client ID and a `Distinct` rate-limit selector. It
-did not itself activate authentication on existing models, Dex model access, or
-LibreChat credential forwarding. These checks predate the shared policy above;
-the older verification notes below remain historical evidence for v1.8.1.
+An earlier, standalone rate-limited alias example targeted AgentRouter v1.2.0
+and Envoy Gateway v1.9.2. Its two demo clients each received 1,000 total tokens
+per minute, using a trusted forwarded client ID and a `Distinct` rate-limit
+selector. The example scripts have since been removed; the rate-limit service
+itself is installed with the `ai-gateway` component. The example did not
+activate authentication on existing models, Dex model access, or LibreChat
+credential forwarding. These checks predate the shared policy above; the older
+verification notes below remain historical evidence for v1.8.1.
 
 On 2026-10-14, the example was validated on Spark with AgentRouter v1.2.0,
 Envoy Gateway v1.9.2 and Envoy Proxy v1.39.3: valid demo keys succeeded,
@@ -426,9 +466,10 @@ New keys and policy edits take several seconds to reach the proxy. Expect brief
 
 ### Remaining Platform-Wide Validation
 
-- Token rate limiting: needs Envoy Gateway's rate-limit service with Redis,
-  which is not enabled in `helm/gateway/envoy-gateway-values.yaml`. The AI
-  Gateway quota default currently fails open.
+- Token rate limiting: the Redis-backed Envoy Gateway service is installed and
+  configured fail-closed with `ai-gateway`, but the shared API-key policy does
+  not install per-route `BackendTrafficPolicy` budgets. AI Gateway `QuotaPolicy`
+  uses a separate rate-limit endpoint and must be reviewed independently.
 - `llmRequestCosts` accounting for streaming responses (charged after the
   stream completes, so a limit can be overshot once).
 - Compatibility of LibreChat with a real key in `ENKI_GATEWAY_API_KEY` (chat,
@@ -452,12 +493,14 @@ New keys and policy edits take several seconds to reach the proxy. Expect brief
 ### Deployment And Hardening Checklist
 
 1. Configure the Gateway TLS Secret; keys must only travel over TLS.
-2. Configure keys in ignored `models/.env` and apply `kubectl apply -k models`
-   to install the shared policy and Secret.
-3. Install selected model packages; verify the generated HTTPRoutes retain
+2. Configure client keys in the profile's `secrets.yaml` and install the
+   default model with `enkictl model install default -p <profile>`.
+3. Verify the generated HTTPRoutes retain
    `require-api-key: "true"` and the policy is accepted. Check missing/invalid
    keys are denied and valid keys succeed.
-4. For token budgets, enable the Envoy Gateway rate-limit service with Redis.
-5. Add `llmRequestCosts` and the per-client `BackendTrafficPolicy` for those budgets.
+4. Install/reconcile `ai-gateway` to provide the Redis-backed Envoy Gateway
+   rate-limit service.
+5. Add `llmRequestCosts` and a per-client `BackendTrafficPolicy` for the
+   desired budgets, then verify enforcement and fail-closed behavior.
 6. Replace the `ENKI_GATEWAY_API_KEY` placeholder and re-verify LibreChat.
 7. Block direct access to predictor Services so the gateway cannot be bypassed.

@@ -121,6 +121,28 @@ def test_gpu_defaults_are_applied_before_helm(config, tmp_path, monkeypatch):
     assert events[-2:] == ["LimitRange", "helm"]
 
 
+def test_monitoring_plugin_configmap_is_applied_before_helm(config, tmp_path, monkeypatch):
+    installation = managed(config, tmp_path, ["monitoring"])
+    installation.deployment.acting = ["monitoring"]
+    installation.deployment.resources["monitoring"] = [
+        resource("ConfigMap", "grafana-plugin-provisioning", "observability")
+    ]
+    installation.deployment.resources["content"] = []
+    installation.deployment.releases = [SimpleNamespace(phase="monitoring")]
+    events = []
+    monkeypatch.setattr(
+        installation, "apply", lambda doc, _: events.append(doc["metadata"]["name"])
+    )
+    monkeypatch.setattr(installation, "helm_install", lambda _: events.append("helm"))
+    monkeypatch.setattr(installation, "credentials", lambda _: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+
+    installation.install()
+
+    assert events.index("grafana-plugin-provisioning") < events.index("helm")
+
+
 def test_zot_install_generates_credentials_in_owned_namespaces(config, tmp_path, monkeypatch):
     installation = managed(config, tmp_path, ["zot"])
     installation.deployment.releases = []
@@ -163,6 +185,43 @@ def test_zot_install_generates_credentials_in_owned_namespaces(config, tmp_path,
     installation.credentials("zot")
     assert installation.runner.get("secret", "kit-secret", "inference")["data"] == kit["data"]
     assert installation.runner.get("namespace", "kubeflow") is None
+
+
+def test_external_oidc_installs_without_dex_credentials(
+    external_profile_path, tmp_path, monkeypatch
+):
+    config = Configuration(external_profile_path, targets=["monitoring", "zot"])
+    config.validate()
+    installation = managed(config, tmp_path, ["monitoring", "zot"])
+    installation.deployment.releases = []
+    REGISTRY["auth"].compose(installation.deployment)
+    monkeypatch.setattr(installation, "capture_generated", lambda: None)
+    monkeypatch.setattr(installation, "wait_phase", lambda _: None)
+
+    installation.install()
+
+    assert installation.runner.get("namespace", "dex") is None
+    assert installation.runner.get("secret", "dex-secrets", "dex") is None
+    assert installation.state["components"]["auth"]["provider"] == "external"
+    assert not ({"grafana", "zot", "librechat", "bundler"} & set(config.secrets.generated))
+    assert (
+        base64.b64decode(
+            installation.runner.get("secret", "oidc-credentials", "observability")["data"][
+                "client-secret"
+            ]
+        ).decode()
+        == "secret-grafana"
+    )
+    assert (
+        base64.b64decode(
+            installation.runner.get("secret", "zot-ui-auth", "zot")["data"]["client-secret"]
+        ).decode()
+        == "secret-zot"
+    )
+    installation.verify_dependency("auth")
+    config.profile.auth.external.issuer = "https://other.customer.test"
+    with pytest.raises(StackError, match="reconcile auth first"):
+        installation.verify_dependency("auth")
 
 
 def test_zot_ui_session_recovers_and_rejects_drift(config, tmp_path, monkeypatch):
@@ -535,6 +594,18 @@ def test_gpu_init_collects_no_auth_tls_or_domain(tmp_path):
     assert "Base domain" not in result.output and "Certificate mode" not in result.output
 
 
+def test_init_rejects_gpu_operator_with_no_gpu(tmp_path):
+    profile = tmp_path / "profile.yaml"
+    result = CliRunner().invoke(
+        app,
+        ["init", "-p", str(profile)],
+        input="dgx-spark\nnever-contact\nnone\ngpu-operator\n",
+    )
+    assert result.exit_code == 1
+    assert "gpu-operator requires dgx-spark with gpu: operator" in result.output
+    assert not profile.exists()
+
+
 def test_incremental_engine_install_remove_reinstall(config, tmp_path, monkeypatch):
     installation = managed(config, tmp_path, ["auth"])
     d = installation.deployment
@@ -698,3 +769,24 @@ def test_full_install_cannot_silently_change_existing_gpu_mode(config, tmp_path)
     config.profile.gpu = "existing"
     with pytest.raises(StackError, match="uninstalling gpu-operator"):
         installation.bind(configuration=True)
+
+
+@pytest.mark.parametrize("name", ["nvidia-process-exporter", "gpu-operator-dcgm"])
+@pytest.mark.parametrize("status", ["applied", "pending"])
+def test_no_gpu_monitoring_refuses_to_leave_previous_exporter(config, tmp_path, name, status):
+    config.profile.gpu = "none"
+    installation = managed(config, tmp_path, ["monitoring"])
+    installation.state["resources"].append(
+        {"component": "monitoring", "name": name, "status": status}
+    )
+    with pytest.raises(StackError, match="uninstalling monitoring"):
+        installation.plan()
+
+
+def test_no_gpu_monitoring_allows_previously_removed_exporter(config, tmp_path):
+    config.profile.gpu = "none"
+    installation = managed(config, tmp_path, ["monitoring"])
+    installation.state["resources"].append(
+        {"component": "monitoring", "name": "nvidia-process-exporter", "status": "deleted"}
+    )
+    installation.plan()

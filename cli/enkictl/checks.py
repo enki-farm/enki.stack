@@ -298,9 +298,9 @@ def preflight(deployment: Deployment, progress: Callable[[str], None] | None = N
             "model-pulling "
             "nodes require manual certificate trust. No host trust stores are modified."
         )
-    if (
-        "ai-gateway" in set(deployment.components) | deployment.installed
-        and "monitoring" not in set(deployment.components) | deployment.installed
+    installed_components = set(deployment.components) | deployment.installed
+    if "ai-gateway" in installed_components and (
+        "monitoring" not in installed_components or not p.tempo
     ):
         warnings.append("Tempo is absent; AI Gateway traces cannot be delivered.")
     # Compare new desired requests against capacity without double-counting

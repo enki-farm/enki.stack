@@ -3,9 +3,9 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:6d087986-40ee-4cd7-8fd0-d6c821b69cf1",
-  "version": 1,
+  "version": 2,
   "metadata": {
-    "timestamp": "2026-10-29T08:44:45Z",
+    "timestamp": "2026-12-18T20:50:38Z",
     "component": {
       "type": "application",
       "bom-ref": "pkg:generic/enki-farm/enki.stack@0.1.0",
@@ -40,7 +40,7 @@
         },
         {
           "name": "enki:source-manifests",
-          "value": "pyproject.toml; docker/firecrawl-shim/requirements.txt; models/laya/requirements.txt; helm/platform.yaml"
+          "value": "pyproject.toml; docker/firecrawl-shim/requirements.txt; helm/platform.yaml"
         }
       ]
     }
@@ -73,22 +73,6 @@
         {
           "name": "enki:dependency-scope",
           "value": "optional service"
-        }
-      ]
-    },
-    {
-      "type": "application",
-      "bom-ref": "pkg:generic/enki-farm/laya-predictor",
-      "name": "laya-predictor",
-      "description": "Laya model predictor",
-      "properties": [
-        {
-          "name": "enki:source",
-          "value": "models/laya/requirements.txt"
-        },
-        {
-          "name": "enki:dependency-scope",
-          "value": "optional model workload"
         }
       ]
     },
@@ -268,38 +252,6 @@
         {
           "name": "enki:source",
           "value": "docker/firecrawl-shim/requirements.txt"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/kserve",
-      "name": "kserve",
-      "purl": "pkg:pypi/kserve",
-      "properties": [
-        {
-          "name": "enki:declared-version",
-          "value": "0.20.0"
-        },
-        {
-          "name": "enki:source",
-          "value": "models/laya/requirements.txt"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:pypi/laya",
-      "name": "laya",
-      "purl": "pkg:pypi/laya",
-      "properties": [
-        {
-          "name": "enki:declared-version",
-          "value": "0.3.20"
-        },
-        {
-          "name": "enki:source",
-          "value": "models/laya/requirements.txt"
         }
       ]
     },
@@ -576,7 +528,6 @@
       "dependsOn": [
         "pkg:pypi/enkictl@0.1.0",
         "pkg:generic/enki-farm/firecrawl-shim",
-        "pkg:generic/enki-farm/laya-predictor",
         "pkg:helm/envoyproxy/gateway-helm@v1.9.2",
         "pkg:helm/envoyproxy/ai-gateway-crds-helm@v1.2.0",
         "pkg:helm/envoyproxy/ai-gateway-helm@v1.2.0",
@@ -612,13 +563,6 @@
         "pkg:pypi/fastapi",
         "pkg:pypi/uvicorn",
         "pkg:pypi/httpx"
-      ]
-    },
-    {
-      "ref": "pkg:generic/enki-farm/laya-predictor",
-      "dependsOn": [
-        "pkg:pypi/kserve",
-        "pkg:pypi/laya"
       ]
     }
   ],

@@ -39,8 +39,10 @@ __pycache__/
 profiles/*
 !profiles/example
 
-# Ignore own model overrides
-models/enki_*/
+# Local model experiments (keep the directory in the repository)
+/models/experimental/*
+!/models/experimental/.gitkeep
 
 # Ignore PoC components
 /comfyui/
+/docker/comfyui/
