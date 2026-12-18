@@ -1,7 +1,7 @@
 name: PROD
 variables:
   - name: AI_URL
-    value: https://ai.zer0.garden
+    value: https://ai.your-domain.tld
     description: ""
   - name: CRAWL4AI_URL
     value: http://localhost:11235

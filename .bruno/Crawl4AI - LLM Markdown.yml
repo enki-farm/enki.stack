@@ -25,4 +25,4 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: true
 
-docs: Uses llm.provider openai/default against LLM_BASE_URL (https://ai.zer0.garden/v1).
+docs: Uses llm.provider openai/default against LLM_BASE_URL (https://ai.your-domain.tld/v1).
